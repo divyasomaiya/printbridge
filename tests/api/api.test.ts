@@ -27,9 +27,29 @@ test('PrintBridgeApi lists office printers including HP LaserJet M1136', () => {
   assert.equal(hp?.supportsColor, false);
 });
 
-test('Cloudflare Access RS256 JWT verification: accepts valid RS256 token and rejects invalid/forged/expired', async () => {
-  // Generate a real RSA keypair using Web Crypto API
-  const rsaKeypair = await crypto.subtle.generateKey(
+test('Cloudflare Access RS256 JWT verification: verifies against trusted JWKS and fails closed on invalid/forged tokens', async () => {
+  const TEAM_DOMAIN = 'https://testteam.cloudflareaccess.com';
+  const AUD = 'aud-test-123';
+  const EXPECTED_CERTS_URL = `${TEAM_DOMAIN}/cdn-cgi/access/certs`;
+
+  const toBase64Url = (input: string | Uint8Array): string => {
+    const bytes = typeof input === 'string' ? new TextEncoder().encode(input) : input;
+    return btoa(String.fromCharCode(...bytes))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+  };
+
+  const signJwt = async (header: any, payload: any, privateKey: CryptoKey): Promise<string> => {
+    const headerB64 = toBase64Url(JSON.stringify(header));
+    const payloadB64 = toBase64Url(JSON.stringify(payload));
+    const signInput = new TextEncoder().encode(`${headerB64}.${payloadB64}`);
+    const rawSig = new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', privateKey, signInput));
+    return `${headerB64}.${payloadB64}.${toBase64Url(rawSig)}`;
+  };
+
+  // Generate a trusted RSA keypair (simulates Cloudflare Access signing key)
+  const trustedKeypair = await crypto.subtle.generateKey(
     {
       name: 'RSASSA-PKCS1-v1_5',
       modulusLength: 2048,
@@ -39,71 +59,161 @@ test('Cloudflare Access RS256 JWT verification: accepts valid RS256 token and re
     true,
     ['sign', 'verify']
   );
+  const trustedPublicJwk: any = await crypto.subtle.exportKey('jwk', trustedKeypair.publicKey);
+  trustedPublicJwk.kid = 'key-test-1';
 
-  const publicJwk: any = await crypto.subtle.exportKey('jwk', rsaKeypair.publicKey);
-  publicJwk.kid = 'key-test-1';
+  // Generate an attacker RSA keypair for forged _testJwk regression testing
+  const attackerKeypair = await crypto.subtle.generateKey(
+    {
+      name: 'RSASSA-PKCS1-v1_5',
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: 'SHA-256'
+    },
+    true,
+    ['sign', 'verify']
+  );
+  const attackerPublicJwk: any = await crypto.subtle.exportKey('jwk', attackerKeypair.publicKey);
+  attackerPublicJwk.kid = 'key-test-1';
 
-  const api = new PrintBridgeApi({
-    apiKey: TEST_AGENT_KEY,
-    adminPassword: TEST_ADMIN_PASSWORD,
-    cfAccessAud: 'aud-test-123',
-    cfAccessTeamDomain: 'https://testteam.cloudflareaccess.com'
-  });
+  const originalFetch = globalThis.fetch;
+  let mockJwksResponse: () => Promise<Response> = async () =>
+    new Response(JSON.stringify({ keys: [trustedPublicJwk] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  let fetchedUrls: string[] = [];
 
-  // 1. Create a valid RS256 JWT
-  const header = { alg: 'RS256', typ: 'JWT', kid: 'key-test-1' };
-  const payload = {
-    email: 'sarah@office.local',
-    aud: ['aud-test-123'],
-    iss: 'https://testteam.cloudflareaccess.com',
-    exp: Math.floor(Date.now() / 1000) + 3600,
-    _testJwk: publicJwk
-  };
+  globalThis.fetch = (async (input: any) => {
+    const url = typeof input === 'string' ? input : input?.url || String(input);
+    fetchedUrls.push(url);
+    if (url !== EXPECTED_CERTS_URL) {
+      throw new Error(`Unexpected JWKS fetch URL: ${url}`);
+    }
+    return mockJwksResponse();
+  }) as typeof fetch;
 
-  const headerB64 = btoa(JSON.stringify(header)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  const payloadB64 = btoa(JSON.stringify(payload)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  const signInput = new TextEncoder().encode(`${headerB64}.${payloadB64}`);
+  try {
+    const api = new PrintBridgeApi({
+      apiKey: TEST_AGENT_KEY,
+      adminPassword: TEST_ADMIN_PASSWORD,
+      cfAccessAud: AUD,
+      cfAccessTeamDomain: TEAM_DOMAIN
+    });
 
-  const rawSig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', rsaKeypair.privateKey, signInput);
-  const sigB64 = btoa(String.fromCharCode(...new Uint8Array(rawSig)))
-    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const nowSec = Math.floor(Date.now() / 1000);
+    const validHeader = { alg: 'RS256', typ: 'JWT', kid: 'key-test-1' };
+    const validPayload = {
+      email: 'sarah@office.local',
+      aud: [AUD],
+      iss: TEAM_DOMAIN,
+      exp: nowSec + 3600,
+      nbf: nowSec - 60
+    };
 
-  const validJwt = `${headerB64}.${payloadB64}.${sigB64}`;
-  const validHeaders = new Headers();
-  validHeaders.set('Cf-Access-Jwt-Assertion', validJwt);
+    // 1. Valid RS256 JWT verified via mocked trusted JWKS endpoint
+    const validJwt = await signJwt(validHeader, validPayload, trustedKeypair.privateKey);
+    const validHeaders = new Headers({ 'Cf-Access-Jwt-Assertion': validJwt });
+    const auth = await api.authenticateEmployee(validHeaders);
+    assert.equal(auth.userId, 'sarah@office.local');
+    assert.equal(auth.userEmail, 'sarah@office.local');
+    assert.equal(fetchedUrls.includes(EXPECTED_CERTS_URL), true);
 
-  const auth = await api.authenticateEmployee(validHeaders);
-  assert.equal(auth.userId, 'sarah@office.local');
-  assert.equal(auth.userEmail, 'sarah@office.local');
+    // 2. Regression: Attacker-supplied _testJwk in payload signed with attacker key MUST be rejected
+    const forgedJwkPayload = { ...validPayload, _testJwk: attackerPublicJwk };
+    const forgedJwkJwt = await signJwt(validHeader, forgedJwkPayload, attackerKeypair.privateKey);
+    await assert.rejects(
+      async () => await api.authenticateEmployee(new Headers({ 'Cf-Access-Jwt-Assertion': forgedJwkJwt })),
+      /Invalid Cloudflare Access JWT signature/
+    );
 
-  // 2. Reject unsupported algorithm (e.g. HS256)
-  const hsHeaderB64 = btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).replace(/=+$/, '');
-  const hsHeaders = new Headers();
-  hsHeaders.set('Cf-Access-Jwt-Assertion', `${hsHeaderB64}.${payloadB64}.${sigB64}`);
-  await assert.rejects(async () => await api.authenticateEmployee(hsHeaders), /Unsupported Cloudflare Access JWT algorithm/);
+    // 3. Reject when CF_ACCESS_TEAM_DOMAIN is missing
+    const apiMissingDomain = new PrintBridgeApi({
+      apiKey: TEST_AGENT_KEY,
+      adminPassword: TEST_ADMIN_PASSWORD,
+      cfAccessAud: AUD
+    });
+    await assert.rejects(
+      async () => await apiMissingDomain.authenticateEmployee(validHeaders),
+      /CF_ACCESS_TEAM_DOMAIN is not configured/
+    );
 
-  // 3. Reject forged signature
-  const forgedHeaders = new Headers();
-  forgedHeaders.set('Cf-Access-Jwt-Assertion', `${headerB64}.${payloadB64}.forgedSignature`);
-  await assert.rejects(async () => await api.authenticateEmployee(forgedHeaders), /Invalid Cloudflare Access JWT signature/);
+    // 4. Reject when CF_ACCESS_AUD is missing
+    const apiMissingAud = new PrintBridgeApi({
+      apiKey: TEST_AGENT_KEY,
+      adminPassword: TEST_ADMIN_PASSWORD,
+      cfAccessTeamDomain: TEAM_DOMAIN
+    });
+    await assert.rejects(
+      async () => await apiMissingAud.authenticateEmployee(validHeaders),
+      /CF_ACCESS_AUD is not configured/
+    );
 
-  // 4. Reject expired token
-  const expPayload = { ...payload, exp: Math.floor(Date.now() / 1000) - 10 };
-  const expB64 = btoa(JSON.stringify(expPayload)).replace(/=+$/, '');
-  const expSig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', rsaKeypair.privateKey, new TextEncoder().encode(`${headerB64}.${expB64}`));
-  const expSigB64 = btoa(String.fromCharCode(...new Uint8Array(expSig))).replace(/=+$/, '');
-  const expHeaders = new Headers();
-  expHeaders.set('Cf-Access-Jwt-Assertion', `${headerB64}.${expB64}.${expSigB64}`);
-  await assert.rejects(async () => await api.authenticateEmployee(expHeaders), /assertion expired/);
+    // 5. Reject unsupported algorithm (e.g. HS256)
+    const hsJwt = `${toBase64Url(JSON.stringify({ alg: 'HS256', typ: 'JWT', kid: 'key-test-1' }))}.${toBase64Url(JSON.stringify(validPayload))}.fake`;
+    await assert.rejects(
+      async () => await api.authenticateEmployee(new Headers({ 'Cf-Access-Jwt-Assertion': hsJwt })),
+      /Unsupported Cloudflare Access JWT algorithm/
+    );
 
-  // 5. Reject audience mismatch
-  const wrongAudPayload = { ...payload, aud: ['wrong-aud'] };
-  const wrongAudB64 = btoa(JSON.stringify(wrongAudPayload)).replace(/=+$/, '');
-  const wrongAudSig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', rsaKeypair.privateKey, new TextEncoder().encode(`${headerB64}.${wrongAudB64}`));
-  const wrongAudSigB64 = btoa(String.fromCharCode(...new Uint8Array(wrongAudSig))).replace(/=+$/, '');
-  const wrongAudHeaders = new Headers();
-  wrongAudHeaders.set('Cf-Access-Jwt-Assertion', `${headerB64}.${wrongAudB64}.${wrongAudSigB64}`);
-  await assert.rejects(async () => await api.authenticateEmployee(wrongAudHeaders), /audience mismatch/);
+    // 6. Reject missing kid
+    const noKidJwt = await signJwt({ alg: 'RS256', typ: 'JWT' }, validPayload, trustedKeypair.privateKey);
+    await assert.rejects(
+      async () => await api.authenticateEmployee(new Headers({ 'Cf-Access-Jwt-Assertion': noKidJwt })),
+      /missing valid kid/
+    );
+
+    // 7. Reject forged signature
+    const parts = validJwt.split('.');
+    await assert.rejects(
+      async () => await api.authenticateEmployee(new Headers({ 'Cf-Access-Jwt-Assertion': `${parts[0]}.${parts[1]}.forgedSignature` })),
+      /Invalid Cloudflare Access JWT signature/
+    );
+
+    // 8. Reject expired token (exp)
+    const expJwt = await signJwt(validHeader, { ...validPayload, exp: nowSec - 10 }, trustedKeypair.privateKey);
+    await assert.rejects(
+      async () => await api.authenticateEmployee(new Headers({ 'Cf-Access-Jwt-Assertion': expJwt })),
+      /assertion expired/
+    );
+
+    // 9. Reject not-yet-valid token (nbf)
+    const nbfJwt = await signJwt(validHeader, { ...validPayload, nbf: nowSec + 300 }, trustedKeypair.privateKey);
+    await assert.rejects(
+      async () => await api.authenticateEmployee(new Headers({ 'Cf-Access-Jwt-Assertion': nbfJwt })),
+      /not yet valid/
+    );
+
+    // 10. Reject issuer mismatch
+    const wrongIssJwt = await signJwt(validHeader, { ...validPayload, iss: 'https://evil.cloudflareaccess.com' }, trustedKeypair.privateKey);
+    await assert.rejects(
+      async () => await api.authenticateEmployee(new Headers({ 'Cf-Access-Jwt-Assertion': wrongIssJwt })),
+      /issuer mismatch/
+    );
+
+    // 11. Reject audience mismatch
+    const wrongAudJwt = await signJwt(validHeader, { ...validPayload, aud: ['wrong-aud'] }, trustedKeypair.privateKey);
+    await assert.rejects(
+      async () => await api.authenticateEmployee(new Headers({ 'Cf-Access-Jwt-Assertion': wrongAudJwt })),
+      /audience mismatch/
+    );
+
+    // 12. Fail closed when JWKS does not contain token kid
+    const unknownKidJwt = await signJwt({ alg: 'RS256', typ: 'JWT', kid: 'unknown-kid' }, validPayload, trustedKeypair.privateKey);
+    await assert.rejects(
+      async () => await api.authenticateEmployee(new Headers({ 'Cf-Access-Jwt-Assertion': unknownKidJwt })),
+      /public verification key not found/
+    );
+
+    // 13. Fail closed when JWKS endpoint returns error
+    mockJwksResponse = async () => new Response('Service Unavailable', { status: 503 });
+    await assert.rejects(
+      async () => await api.authenticateEmployee(validHeaders),
+      /Failed to fetch Cloudflare Access public certificates/
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test('Admin Credential Isolation: Employee credentials cannot authenticate as administrator', async () => {

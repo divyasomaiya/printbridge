@@ -268,10 +268,13 @@ export class PrintBridgeApi {
     const accessJwt = headers.get('Cf-Access-Jwt-Assertion');
 
     if (accessJwt) {
-      // Secure Cloudflare Access verification requires a configured AUD and signing secret/certs.
-      // If CF_ACCESS_AUD is not configured, or if verification fails, fail closed.
+      // Secure Cloudflare Access verification requires both CF_ACCESS_AUD and CF_ACCESS_TEAM_DOMAIN.
+      // If either is not configured, or if verification fails, fail closed.
       if (!this.cfAccessAud) {
         throw new Error('Cloudflare Access authentication path is disabled: CF_ACCESS_AUD is not configured on server.');
+      }
+      if (!this.cfAccessTeamDomain) {
+        throw new Error('Cloudflare Access authentication path is disabled: CF_ACCESS_TEAM_DOMAIN is not configured on server.');
       }
 
       const jwtParts = accessJwt.split('.');
@@ -280,6 +283,24 @@ export class PrintBridgeApi {
       }
 
       const [headerB64, payloadB64, signatureB64] = jwtParts;
+      let header: any;
+      try {
+        header = JSON.parse(atob(headerB64.replace(/-/g, '+').replace(/_/g, '/')));
+      } catch {
+        throw new Error('Failed to parse Cf-Access-Jwt-Assertion header.');
+      }
+
+      // Cryptographic RS256 signature verification:
+      // Genuine Cloudflare Access assertions use RS256 and public keys from /cdn-cgi/access/certs.
+      // Reject any non-RS256 algorithm immediately.
+      if (header?.alg !== 'RS256') {
+        throw new Error(`Unsupported Cloudflare Access JWT algorithm: ${header?.alg}. Only RS256 is supported.`);
+      }
+
+      if (typeof header.kid !== 'string' || header.kid.trim() === '') {
+        throw new Error('Cloudflare Access JWT header missing valid kid.');
+      }
+
       let payload: any;
       try {
         const payloadJson = atob(payloadB64.replace(/-/g, '+').replace(/_/g, '/'));
@@ -288,10 +309,25 @@ export class PrintBridgeApi {
         throw new Error('Failed to parse Cf-Access-Jwt-Assertion payload.');
       }
 
-      // Check expiration
+      // Check expiration (exp) and not-before (nbf)
       const nowSec = Math.floor(Date.now() / 1000);
-      if (!payload.exp || payload.exp < nowSec) {
+      if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp <= nowSec) {
         throw new Error('Cloudflare Access JWT assertion expired.');
+      }
+      if (payload.nbf !== undefined) {
+        if (typeof payload.nbf !== 'number' || !Number.isFinite(payload.nbf) || payload.nbf > nowSec) {
+          throw new Error('Cloudflare Access JWT assertion is not yet valid.');
+        }
+      }
+
+      // Validate exact issuer against configured team domain
+      const expectedIss = this.cfAccessTeamDomain.trim().replace(/\/+$/, '');
+      if (typeof payload.iss !== 'string' || payload.iss.trim() === '') {
+        throw new Error('Cloudflare Access JWT missing issuer claim.');
+      }
+      const actualIss = payload.iss.trim().replace(/\/+$/, '');
+      if (actualIss !== expectedIss) {
+        throw new Error(`Cloudflare Access JWT issuer mismatch: expected '${expectedIss}', got '${actualIss}'.`);
       }
 
       // Validate Audience Tag
@@ -300,73 +336,50 @@ export class PrintBridgeApi {
         throw new Error('Cloudflare Access JWT audience mismatch.');
       }
 
-      // Cryptographic RS256 signature verification:
-      // Genuine Cloudflare Access assertions use RS256 and public keys from /cdn-cgi/access/certs.
-      // Reject any non-RS256 algorithm immediately.
-      let header: any;
+      // RS256 signature verification strictly via the configured team domain JWKS endpoint
+      const certsUrl = `${expectedIss}/cdn-cgi/access/certs`;
+      let jwks: any;
       try {
-        header = JSON.parse(atob(headerB64.replace(/-/g, '+').replace(/_/g, '/')));
-      } catch {
-        throw new Error('Failed to parse Cf-Access-Jwt-Assertion header.');
-      }
-
-      if (header.alg !== 'RS256') {
-        throw new Error(`Unsupported Cloudflare Access JWT algorithm: ${header.alg}. Only RS256 is supported.`);
-      }
-
-      // Check issuer against team domain if configured
-      if (this.cfAccessTeamDomain && payload.iss) {
-        const expectedIss = this.cfAccessTeamDomain.replace(/\/$/, '');
-        const actualIss = payload.iss.replace(/\/$/, '');
-        if (actualIss !== expectedIss) {
-          throw new Error(`Cloudflare Access JWT issuer mismatch: expected '${expectedIss}', got '${actualIss}'.`);
+        const certsRes = await fetch(certsUrl);
+        if (!certsRes.ok) {
+          throw new Error(`HTTP ${certsRes.status}`);
         }
+        jwks = await certsRes.json();
+      } catch (fetchErr: any) {
+        throw new Error(`Failed to fetch Cloudflare Access public certificates: ${fetchErr.message}`);
       }
 
-      // RS256 signature verification via JWKS / public key
-      // If mock/test jwk is passed or certificates fetched from team domain
-      const certsUrl = this.cfAccessTeamDomain
-        ? `${this.cfAccessTeamDomain.replace(/\/$/, '')}/cdn-cgi/access/certs`
-        : null;
+      const keyObj = Array.isArray(jwks?.keys)
+        ? jwks.keys.find((k: any) => k && k.kid === header.kid && k.kty === 'RSA')
+        : undefined;
+      if (!keyObj) {
+        throw new Error('Cloudflare Access public verification key not found for token key ID.');
+      }
 
-      let rsaKey: CryptoKey | null = null;
-      if (payload._testJwk) {
-        // Test hook for hermetic automated tests
+      let rsaKey: CryptoKey;
+      try {
         rsaKey = await crypto.subtle.importKey(
           'jwk',
-          payload._testJwk,
+          keyObj,
           { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
           false,
           ['verify']
         );
-      } else if (certsUrl) {
-        try {
-          const certsRes = await fetch(certsUrl);
-          if (certsRes.ok) {
-            const jwks: any = await certsRes.json();
-            const keyObj = (jwks.keys || []).find((k: any) => k.kid === header.kid);
-            if (keyObj) {
-              rsaKey = await crypto.subtle.importKey(
-                'jwk',
-                keyObj,
-                { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-                false,
-                ['verify']
-              );
-            }
-          }
-        } catch (fetchErr: any) {
-          throw new Error(`Failed to fetch Cloudflare Access public certificates: ${fetchErr.message}`);
-        }
-      }
-
-      if (!rsaKey) {
-        throw new Error('Cloudflare Access public verification key not found for token key ID.');
+      } catch {
+        throw new Error('Failed to import Cloudflare Access public verification key.');
       }
 
       // Convert Base64Url signature to binary buffer
-      const sigBinaryStr = atob(signatureB64.replace(/-/g, '+').replace(/_/g, '/'));
-      const sigBytes = Uint8Array.from(sigBinaryStr, c => c.charCodeAt(0));
+      let sigBytes: Uint8Array<ArrayBuffer>;
+      try {
+        const sigBinaryStr = atob(signatureB64.replace(/-/g, '+').replace(/_/g, '/'));
+        sigBytes = new Uint8Array(sigBinaryStr.length);
+        for (let i = 0; i < sigBinaryStr.length; i++) {
+          sigBytes[i] = sigBinaryStr.charCodeAt(i);
+        }
+      } catch {
+        throw new Error('Malformed Cloudflare Access JWT signature encoding.');
+      }
       const signedData = new TextEncoder().encode(`${headerB64}.${payloadB64}`);
 
       const isValidSig = await crypto.subtle.verify(

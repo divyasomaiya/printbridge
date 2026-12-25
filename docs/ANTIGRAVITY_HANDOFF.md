@@ -93,17 +93,14 @@ TypeScript / Node Test Suites:
 
 ## 4. Antigravity Continuation Plan: Prioritized First 3 Tasks
 
-1. **Deploy Production Worker & Apply D1 Migrations**:
+1. **Deploy Production Worker**:
    - Set production secrets via Wrangler:
      ```bash
      cd apps/api
      npx wrangler secret put GATEWAY_API_KEY
      npx wrangler secret put ADMIN_PASSWORD
      ```
-   - Execute production D1 migration:
-     ```bash
-     npx wrangler d1 execute print-bridge-d1 --remote --file=./migrations/0001_init.sql
-     ```
+   - Do **not** reapply `migrations/0001_init.sql` to production D1 (`print-bridge-d1`); the six D1 tables already exist.
    - Deploy: `npx wrangler deploy`. Keep queue initially paused.
 2. **First Controlled Physical Print Test (Windows 10 Gateway)**:
    - On the Windows 10 gateway machine:
