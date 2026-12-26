@@ -1,5 +1,12 @@
 # Changelog — Print Bridge by DTC
 
+## Phase 2.1 (2026-12-26) — CI Repair & Staging Safety Gate
+- Regenerated root `package-lock.json` to fix `npm ci` (`EUSAGE`) failure in `.github/workflows/ci-node.yml` on Node.js 22 (kept `npm ci` in CI).
+- Added `isStaging` mode in `apps/api/src/index.ts` so `ENVIRONMENT=staging` exposes **only** `mock-printer-test`, restricts `claimJob()` in D1 mode to `mock-printer-test`, and fails closed when `DB` or `STORAGE` bindings are missing.
+- Added staging-only seed file `apps/api/migrations/0001_staging_seed.sql` matching `dtc-staging` tenant with `queue_paused='true'` and `max_copies_limit='5'`.
+- Added Phase 2.1 staging safety regression test in `tests/api/api.test.ts` (and compiled `tests/api/api.test.js`).
+- Updated `docs/CURRENT_STATUS.md`, `docs/CHANGELOG.md`, `docs/TESTING.md`, `docs/DEPLOYMENT_RUNBOOK.md`, and `docs/CARRY_FORWARD.md`.
+
 ## Phase 2 (2026-12-26) — Public Upload Security, Reliability & Deployment Readiness
 ### Security
 - Added `sanitizeFilename()` in `packages/shared/src/constants.ts` and applied it in `validateUploadedFile()`, `createJob()`, and `Content-Disposition` headers to prevent path traversal, control-character injection, and header injection.

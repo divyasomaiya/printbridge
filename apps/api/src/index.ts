@@ -128,6 +128,7 @@ export class PrintBridgeApi {
   private db?: any;
   private r2?: any;
   private isProduction: boolean = false;
+  private isStaging: boolean = false;
   private queuePaused: boolean = false;
   private maxCopiesLimit: number = 99;
 
@@ -141,6 +142,7 @@ export class PrintBridgeApi {
     db?: any;
     r2?: any;
     isProduction?: boolean;
+    isStaging?: boolean;
   }) {
     if (options?.apiKey) this.gatewayApiKey = options.apiKey;
     if (options?.employeeSecret) this.employeeAuthSecret = options.employeeSecret;
@@ -151,8 +153,9 @@ export class PrintBridgeApi {
     if (options?.db) this.db = options.db;
     if (options?.r2) this.r2 = options.r2;
     this.isProduction = options?.isProduction ?? false;
+    this.isStaging = options?.isStaging ?? false;
 
-    if (this.isProduction) {
+    if (this.isProduction || this.isStaging) {
       if (!this.db) {
         throw new Error('PRODUCTION MISCONFIGURATION: Cloudflare D1 database binding "DB" is required.');
       }
@@ -161,7 +164,9 @@ export class PrintBridgeApi {
       }
     }
 
-    this.printers.set(HP_LASERJET_M1136_CAPABILITY.id, HP_LASERJET_M1136_CAPABILITY);
+    if (!this.isStaging) {
+      this.printers.set(HP_LASERJET_M1136_CAPABILITY.id, HP_LASERJET_M1136_CAPABILITY);
+    }
     this.printers.set(MOCK_PRINTER_CAPABILITY.id, MOCK_PRINTER_CAPABILITY);
   }
 
@@ -974,8 +979,9 @@ export default {
     }
 
     const isProd = env.ENVIRONMENT === 'production';
+    const isStaging = env.ENVIRONMENT === 'staging';
     let api: PrintBridgeApi;
-    if (isProd || env.DB) {
+    if (isProd || isStaging || env.DB) {
       api = new PrintBridgeApi({
         apiKey: env.GATEWAY_API_KEY,
         employeeSecret: env.EMPLOYEE_AUTH_SECRET,
@@ -985,7 +991,8 @@ export default {
         tenantId: env.DEFAULT_TENANT_ID,
         db: env.DB,
         r2: env.STORAGE,
-        isProduction: isProd
+        isProduction: isProd,
+        isStaging
       });
     } else {
       if (!cachedDevApi) {
@@ -1275,11 +1282,13 @@ export default {
 
   async scheduled(event: any, env: Env, ctx: any): Promise<void> {
     const isProd = env.ENVIRONMENT === 'production';
+    const isStaging = env.ENVIRONMENT === 'staging';
     const api = new PrintBridgeApi({
       apiKey: env.GATEWAY_API_KEY,
       db: env.DB,
       r2: env.STORAGE,
-      isProduction: isProd
+      isProduction: isProd,
+      isStaging
     });
     const res = await api.cleanupExpired();
     console.log(`[RETENTION_CRON] Cleaned up ${res.cleanedJobsCount} expired print jobs and temporary R2 documents.`);

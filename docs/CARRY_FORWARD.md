@@ -10,8 +10,11 @@
 - Never force-push, merge branches, or rewrite Git history.
 - Do **not** modify the Notion master log directly (ChatGPT maintains it).
 
-## Remaining Open Tasks
-1. **Owner-approved isolated staging deployment**: Create `print-bridge-d1-staging` and `print-bridge-documents-staging`, populate `database_id` in `apps/api/wrangler.staging.toml`, set staging secrets, and deploy staging Worker.
-2. **Cloudflare edge abuse protection (Free tier)**: Configure WAF Rate Limiting rules for `/api/jobs` and `/api/admin/login`; optionally enable Turnstile (`TURNSTILE_SECRET_KEY`) and add the widget to `apps/web/public/index.html`; restrict CORS `Access-Control-Allow-Origin` to the deployed origin.
-3. **Controlled physical print test on PC4**: After staging and production deployment are approved, run an attended single-page test print on HP LaserJet Professional M1136 MFP.
-4. **Native PDFium rasterization (Phase 3+)**: Replace shell `printto` reliance with embedded PDF rendering for deterministic copy/page-range/orientation fidelity.
+## Remaining Production Blockers & Open Tasks
+1. **Owner-approved isolated staging deployment**: Create `print-bridge-d1-staging` and `print-bridge-documents-staging` (private, 1-day lifecycle rule), populate `database_id` in `apps/api/wrangler.staging.toml`, apply `0001_init.sql` + `0001_staging_seed.sql`, set staging secrets, restrict staging access, and verify PC4 with `--mock-printer --dry-run`.
+2. **Distributed rate limiting**: Configure Cloudflare Free WAF Rate Limiting rules on `/api/jobs` and `/api/admin/login`.
+3. **Restricted CORS**: Narrow `Access-Control-Allow-Origin` from `*` to the deployed origin before production.
+4. **Turnstile frontend integration (if enabled)**: Add widget to `apps/web/public/index.html` and set `TURNSTILE_SECRET_KEY`.
+5. **Safe handling of untrusted Office and HTML documents**: Disable Office macros on PC4 and avoid relying on basic `<script>`-only HTML sanitization.
+6. **Physical printing remains UNTESTED**: Run an attended single-page test print on HP LaserJet Professional M1136 MFP from PC4 once approved.
+7. **Native PDFium rasterization (Phase 3+)**: Replace shell `printto` reliance with embedded PDF rendering for deterministic copy/page-range/orientation fidelity.

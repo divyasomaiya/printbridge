@@ -12,11 +12,14 @@ Config file: `apps/api/wrangler.staging.toml`
    npx wrangler r2 bucket create print-bridge-documents-staging
    ```
 2. Update `database_id` in `apps/api/wrangler.staging.toml` with the staging D1 ID (never the production ID).
-3. Apply initial schema to **staging only**:
+3. Apply schema and **staging-only** seed to **staging only**:
    ```bash
    npx wrangler d1 execute print-bridge-d1-staging --remote --config wrangler.staging.toml --file=./migrations/0001_init.sql
+   npx wrangler d1 execute print-bridge-d1-staging --remote --config wrangler.staging.toml --file=./migrations/0001_staging_seed.sql
    ```
-4. Set staging secrets:
+   - `0001_staging_seed.sql` creates tenant `dtc-staging`, registers only `mock-printer-test`, sets `queue_paused='true'`, and sets `max_copies_limit='5'`.
+   - Confirm staging R2 bucket (`print-bridge-documents-staging`) has **public access disabled** and a **1-day object expiration lifecycle rule**.
+4. Set staging secrets (and configure Cloudflare Access or restricted access on the staging URL):
    ```bash
    npx wrangler secret put GATEWAY_API_KEY --config wrangler.staging.toml
    npx wrangler secret put ADMIN_PASSWORD --config wrangler.staging.toml
@@ -24,14 +27,16 @@ Config file: `apps/api/wrangler.staging.toml`
    # Optional Turnstile bot protection:
    # npx wrangler secret put TURNSTILE_SECRET_KEY --config wrangler.staging.toml
    ```
-5. Deploy staging Worker (queue remains paused by default):
+5. Deploy staging Worker (queue remains paused by default; `ENVIRONMENT=staging` exposes only `mock-printer-test` and fails closed if `DB`/`STORAGE` bindings are missing):
    ```bash
    npx wrangler deploy --config wrangler.staging.toml
    ```
-6. Verify staging using PC4 in **dry-run / mock mode only**:
+6. Verify staging from **PC4** using the explicit **staging** endpoint and **mock printer / dry-run** mode only:
    ```cmd
+   set PB_API_URL=https://print-bridge-api-staging.<your-subdomain>.workers.dev
+   set PB_AGENT_KEY=<your-staging-agent-key>
    PrintBridgeAgent.exe --diagnose
-   PrintBridgeAgent.exe --single-poll --dry-run
+   PrintBridgeAgent.exe --single-poll --mock-printer --dry-run
    ```
 
 ## 2. Production Deployment (After Staging Sign-Off & Owner Approval)

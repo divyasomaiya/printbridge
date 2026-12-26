@@ -532,3 +532,54 @@ test('Phase 2: public HTTP endpoints reject invalid base64 and omit r2StorageKey
   assert.equal(statusJson.r2StorageKey, undefined);
 });
 
+test('Phase 2.1: staging mode fails closed on missing bindings and exposes only mock printer', async () => {
+  // Missing DB or R2 fails closed in staging
+  assert.throws(
+    () => new PrintBridgeApi({ apiKey: TEST_AGENT_KEY, isStaging: true }),
+    /DB" is required/
+  );
+
+  const mockD1 = {
+    prepare(query: string) {
+      return {
+        bind() { return this; },
+        async first() {
+          if (query.includes('queue_paused')) return { value: 'false' };
+          if (query.includes('max_copies_limit')) return { value: '5' };
+          return null;
+        },
+        async run() { return { meta: { changes: 1 } }; }
+      };
+    }
+  };
+  const mockR2 = { async put() {}, async get() { return null; }, async delete() {} };
+
+  const stagingApi = new PrintBridgeApi({
+    apiKey: TEST_AGENT_KEY,
+    adminPassword: TEST_ADMIN_PASSWORD,
+    tenantId: 'dtc-staging',
+    db: mockD1,
+    r2: mockR2,
+    isStaging: true
+  });
+
+  const printers = stagingApi.getPrinters();
+  assert.equal(printers.length, 1);
+  assert.equal(printers[0].id, 'mock-printer-test');
+  assert.equal(stagingApi.getPrinter('hp-laserjet-m1136'), undefined);
+
+  const rejectPhysical = await stagingApi.createJob({
+    tenantId: 'dtc-staging',
+    userId: 'guest_user',
+    userEmail: 'guest@office.local',
+    guestName: 'Staging Tester',
+    printerId: 'hp-laserjet-m1136',
+    filename: 'test.pdf',
+    fileBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]),
+    settings: defaultSettings
+  });
+  assert.equal(rejectPhysical.success, false);
+  assert.match(rejectPhysical.error || '', /not found/i);
+});
+
+
