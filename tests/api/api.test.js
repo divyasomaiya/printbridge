@@ -1,11 +1,44 @@
 "use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 const node_test_1 = __importDefault(require("node:test"));
 const strict_1 = __importDefault(require("node:assert/strict"));
-const index_js_1 = require("../../apps/api/dist/index.js");
+const index_js_1 = __importStar(require("../../apps/api/dist/index.js"));
 const defaultSettings = {
     copies: 1,
     orientation: 'portrait',
@@ -250,4 +283,181 @@ const TEST_ADMIN_PASSWORD = 'super-secret-admin-pw';
     d1Settings.set('max_copies_limit', '-5');
     const s6 = await api.getQueueSettings();
     strict_1.default.equal(s6.maxCopiesLimit, 50);
+});
+(0, node_test_1.default)('Phase 2: exchangeSession never accepts ADMIN_PASSWORD when EMPLOYEE_AUTH_SECRET is unset', async () => {
+    const api = new index_js_1.PrintBridgeApi({
+        apiKey: TEST_AGENT_KEY,
+        adminPassword: TEST_ADMIN_PASSWORD
+    });
+    const res = await api.exchangeSession(TEST_ADMIN_PASSWORD);
+    strict_1.default.equal(res.success, false);
+    strict_1.default.match(res.error || '', /EMPLOYEE_AUTH_SECRET missing/);
+});
+(0, node_test_1.default)('Phase 2: createJob sanitizes path traversal filenames and rejects unsafe names', async () => {
+    const api = new index_js_1.PrintBridgeApi({
+        apiKey: TEST_AGENT_KEY,
+        adminPassword: TEST_ADMIN_PASSWORD
+    });
+    const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]);
+    const res = await api.createJob({
+        tenantId: 'dtc-office',
+        userId: 'guest_user',
+        userEmail: 'guest@office.local',
+        guestName: 'Guest',
+        printerId: 'hp-laserjet-m1136',
+        filename: '../../evil"name.pdf',
+        fileBytes: pdfBytes,
+        settings: defaultSettings
+    });
+    strict_1.default.equal(res.success, true);
+    strict_1.default.equal(res.job?.originalFileName, 'evilname.pdf');
+    strict_1.default.ok(!res.job?.r2StorageKey.includes('..'));
+    const badRes = await api.createJob({
+        tenantId: 'dtc-office',
+        userId: 'guest_user',
+        userEmail: 'guest@office.local',
+        guestName: 'Guest',
+        printerId: 'hp-laserjet-m1136',
+        filename: '../..',
+        fileBytes: pdfBytes,
+        settings: defaultSettings
+    });
+    strict_1.default.equal(badRes.success, false);
+    strict_1.default.match(badRes.error || '', /unsafe filename/i);
+    const floatCopies = await api.createJob({
+        tenantId: 'dtc-office',
+        userId: 'guest_user',
+        userEmail: 'guest@office.local',
+        guestName: 'Guest',
+        printerId: 'hp-laserjet-m1136',
+        filename: 'doc.pdf',
+        fileBytes: pdfBytes,
+        settings: { ...defaultSettings, copies: 1.5 }
+    });
+    strict_1.default.equal(floatCopies.success, false);
+});
+(0, node_test_1.default)('Phase 2: D1 insert failure rolls back uploaded R2 object to prevent orphans', async () => {
+    const r2Objects = new Map();
+    const deletedKeys = [];
+    const mockR2 = {
+        async put(key, val) { r2Objects.set(key, val); },
+        async get(key) { return r2Objects.get(key) ?? null; },
+        async delete(key) { deletedKeys.push(key); r2Objects.delete(key); }
+    };
+    const failingD1 = {
+        prepare(query) {
+            return {
+                bind() { return this; },
+                async first() {
+                    if (query.includes('queue_paused'))
+                        return { value: 'false' };
+                    if (query.includes('max_copies_limit'))
+                        return { value: '50' };
+                    return null;
+                },
+                async run() {
+                    if (query.includes('INSERT INTO print_jobs')) {
+                        throw new Error('D1 write failed');
+                    }
+                    return { meta: { changes: 1 } };
+                }
+            };
+        }
+    };
+    const api = new index_js_1.PrintBridgeApi({
+        apiKey: TEST_AGENT_KEY,
+        adminPassword: TEST_ADMIN_PASSWORD,
+        db: failingD1,
+        r2: mockR2,
+        isProduction: true
+    });
+    await strict_1.default.rejects(async () => api.createJob({
+        tenantId: 'dtc-office',
+        userId: 'guest_user',
+        userEmail: 'guest@office.local',
+        guestName: 'Guest',
+        printerId: 'hp-laserjet-m1136',
+        filename: 'rollback.pdf',
+        fileBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]),
+        settings: defaultSettings
+    }), /D1 write failed/);
+    strict_1.default.equal(r2Objects.size, 0);
+    strict_1.default.equal(deletedKeys.length, 1);
+});
+(0, node_test_1.default)('Phase 2: updateJobStatus rejects expired lease token', async () => {
+    const api = new index_js_1.PrintBridgeApi({
+        apiKey: TEST_AGENT_KEY,
+        adminPassword: TEST_ADMIN_PASSWORD
+    });
+    const created = await api.createJob({
+        tenantId: 'dtc-office',
+        userId: 'guest_user',
+        userEmail: 'guest@office.local',
+        guestName: 'Guest',
+        printerId: 'hp-laserjet-m1136',
+        filename: 'lease.pdf',
+        fileBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]),
+        settings: defaultSettings
+    });
+    strict_1.default.equal(created.success, true);
+    const claimed = await api.claimJob({
+        agentId: 'gw-win10',
+        agentVersion: '1.0.0',
+        supportedPrinters: ['hp-laserjet-m1136'],
+        leaseDurationSeconds: -10 // already expired
+    }, TEST_AGENT_KEY);
+    strict_1.default.ok(claimed.job && claimed.leaseToken);
+    const updateRes = await api.updateJobStatus({
+        jobId: claimed.job.id,
+        agentId: 'gw-win10',
+        leaseToken: claimed.leaseToken,
+        status: 'completed'
+    }, TEST_AGENT_KEY);
+    strict_1.default.equal(updateRes.success, false);
+    strict_1.default.equal(updateRes.statusCode, 403);
+    strict_1.default.match(updateRes.error || '', /expired/i);
+});
+(0, node_test_1.default)('Phase 2: public HTTP endpoints reject invalid base64 and omit r2StorageKey', async () => {
+    const env = {
+        ENVIRONMENT: 'development',
+        GATEWAY_API_KEY: TEST_AGENT_KEY,
+        ADMIN_PASSWORD: TEST_ADMIN_PASSWORD
+    };
+    // Invalid base64 returns 400 instead of 500
+    const badB64Req = new Request('https://example.com/api/jobs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            guestName: 'Guest',
+            printerId: 'hp-laserjet-m1136',
+            filename: 'bad.pdf',
+            fileBase64: '!!!not-valid-base64!!!',
+            settings: defaultSettings
+        })
+    });
+    const badB64Res = await index_js_1.default.fetch(badB64Req, env);
+    strict_1.default.equal(badB64Res.status, 400);
+    // Valid upload omits r2StorageKey in response
+    const pdfB64 = btoa('%PDF-1.4\n');
+    const okReq = new Request('https://example.com/api/jobs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            guestName: 'Guest',
+            printerId: 'hp-laserjet-m1136',
+            filename: 'clean.pdf',
+            fileBase64: pdfB64,
+            settings: defaultSettings
+        })
+    });
+    const okRes = await index_js_1.default.fetch(okReq, env);
+    strict_1.default.equal(okRes.status, 201);
+    const okJson = await okRes.json();
+    strict_1.default.equal(okJson.job.r2StorageKey, undefined);
+    // Public status lookup also omits r2StorageKey
+    const statusReq = new Request(`https://example.com/api/jobs/${okJson.job.id}?receiptToken=${okJson.receiptToken}`);
+    const statusRes = await index_js_1.default.fetch(statusReq, env);
+    strict_1.default.equal(statusRes.status, 200);
+    const statusJson = await statusRes.json();
+    strict_1.default.equal(statusJson.r2StorageKey, undefined);
 });

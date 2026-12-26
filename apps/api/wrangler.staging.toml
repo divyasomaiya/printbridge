@@ -1,0 +1,27 @@
+# Print Bridge by DTC — Isolated Staging Worker Configuration
+# SAFETY: Do NOT replace these bindings with production D1 IDs or production R2 bucket names.
+# Do NOT deploy without explicit owner approval.
+
+name = "print-bridge-api-staging"
+main = "src/index.ts"
+compatibility_date = "2024-05-01"
+
+[assets]
+directory = "../web/public"
+binding = "ASSETS"
+
+[vars]
+ENVIRONMENT = "staging"
+DEFAULT_TENANT_ID = "dtc-staging"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "print-bridge-d1-staging"
+database_id = "REPLACE_WITH_STAGING_D1_DATABASE_ID"
+
+[[r2_buckets]]
+binding = "STORAGE"
+bucket_name = "print-bridge-documents-staging"
+
+[triggers]
+crons = ["*/15 * * * *"]

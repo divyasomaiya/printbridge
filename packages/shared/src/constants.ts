@@ -93,7 +93,7 @@ export const MIME_TYPE_MAP: Record<DocumentFormat, string> = {
  * Returns null if valid, or a descriptive error message.
  */
 export function validatePrintSettings(settings: PrintSettings, printer: PrinterCapability): { isValid: boolean; error?: string; warning?: string } {
-  if (settings.copies < 1 || settings.copies > printer.maxCopies) {
+  if (!settings || !Number.isInteger(settings.copies) || settings.copies < 1 || settings.copies > printer.maxCopies) {
     return { isValid: false, error: `Copies must be between 1 and ${printer.maxCopies}.` };
   }
 
@@ -197,6 +197,33 @@ export function resolvePageNumbers(
 }
 
 /**
+ * Sanitizes an uploaded filename by stripping directory components, null bytes,
+ * control characters, and quotes, and enforcing a safe maximum length.
+ */
+export function sanitizeFilename(filename: string): string {
+  if (typeof filename !== 'string') return '';
+  // Strip any Unix or Windows directory prefixes
+  const base = filename.split(/[/\\]/).pop() ?? '';
+  // Remove control chars, null bytes, quotes, and angle brackets
+  const cleaned = base
+    .replace(/[\x00-\x1F\x7F"<>|:*?]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    return '';
+  }
+  if (cleaned.length <= 180) {
+    return cleaned;
+  }
+  const dotIdx = cleaned.lastIndexOf('.');
+  if (dotIdx > 0 && cleaned.length - dotIdx <= 12) {
+    const ext = cleaned.substring(dotIdx);
+    return cleaned.substring(0, 180 - ext.length) + ext;
+  }
+  return cleaned.substring(0, 180);
+}
+
+/**
  * Validates file extension, magic bytes, and size.
  */
 export function validateUploadedFile(
@@ -212,12 +239,17 @@ export function validateUploadedFile(
     return { isValid: false, error: `File size exceeds maximum allowed limit (${MAX_FILE_SIZE_BYTES / (1024 * 1024)} MB).` };
   }
 
-  const dotIdx = filename.lastIndexOf('.');
+  const safeName = sanitizeFilename(filename);
+  if (!safeName) {
+    return { isValid: false, error: 'Invalid or unsafe filename.' };
+  }
+
+  const dotIdx = safeName.lastIndexOf('.');
   if (dotIdx === -1) {
     return { isValid: false, error: 'File has no extension.' };
   }
 
-  const ext = filename.substring(dotIdx).toLowerCase();
+  const ext = safeName.substring(dotIdx).toLowerCase();
   const format = SUPPORTED_EXTENSIONS_MAP[ext];
   if (!format) {
     return { isValid: false, error: `Unsupported file extension '${ext}'. Supported extensions: ${Object.keys(SUPPORTED_EXTENSIONS_MAP).join(', ')}` };

@@ -335,3 +335,200 @@ test('Strict Fail-Closed Queue Settings: Malformed values or D1 errors default q
   const s6 = await api.getQueueSettings();
   assert.equal(s6.maxCopiesLimit, 50);
 });
+
+test('Phase 2: exchangeSession never accepts ADMIN_PASSWORD when EMPLOYEE_AUTH_SECRET is unset', async () => {
+  const api = new PrintBridgeApi({
+    apiKey: TEST_AGENT_KEY,
+    adminPassword: TEST_ADMIN_PASSWORD
+  });
+  const res = await api.exchangeSession(TEST_ADMIN_PASSWORD);
+  assert.equal(res.success, false);
+  assert.match(res.error || '', /EMPLOYEE_AUTH_SECRET missing/);
+});
+
+test('Phase 2: createJob sanitizes path traversal filenames and rejects unsafe names', async () => {
+  const api = new PrintBridgeApi({
+    apiKey: TEST_AGENT_KEY,
+    adminPassword: TEST_ADMIN_PASSWORD
+  });
+  const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]);
+
+  const res = await api.createJob({
+    tenantId: 'dtc-office',
+    userId: 'guest_user',
+    userEmail: 'guest@office.local',
+    guestName: 'Guest',
+    printerId: 'hp-laserjet-m1136',
+    filename: '../../evil"name.pdf',
+    fileBytes: pdfBytes,
+    settings: defaultSettings
+  });
+  assert.equal(res.success, true);
+  assert.equal(res.job?.originalFileName, 'evilname.pdf');
+  assert.ok(!res.job?.r2StorageKey.includes('..'));
+
+  const badRes = await api.createJob({
+    tenantId: 'dtc-office',
+    userId: 'guest_user',
+    userEmail: 'guest@office.local',
+    guestName: 'Guest',
+    printerId: 'hp-laserjet-m1136',
+    filename: '../..',
+    fileBytes: pdfBytes,
+    settings: defaultSettings
+  });
+  assert.equal(badRes.success, false);
+  assert.match(badRes.error || '', /unsafe filename/i);
+
+  const floatCopies = await api.createJob({
+    tenantId: 'dtc-office',
+    userId: 'guest_user',
+    userEmail: 'guest@office.local',
+    guestName: 'Guest',
+    printerId: 'hp-laserjet-m1136',
+    filename: 'doc.pdf',
+    fileBytes: pdfBytes,
+    settings: { ...defaultSettings, copies: 1.5 }
+  });
+  assert.equal(floatCopies.success, false);
+});
+
+test('Phase 2: D1 insert failure rolls back uploaded R2 object to prevent orphans', async () => {
+  const r2Objects = new Map<string, Uint8Array>();
+  const deletedKeys: string[] = [];
+
+  const mockR2 = {
+    async put(key: string, val: Uint8Array) { r2Objects.set(key, val); },
+    async get(key: string) { return r2Objects.get(key) ?? null; },
+    async delete(key: string) { deletedKeys.push(key); r2Objects.delete(key); }
+  };
+
+  const failingD1 = {
+    prepare(query: string) {
+      return {
+        bind() { return this; },
+        async first() {
+          if (query.includes('queue_paused')) return { value: 'false' };
+          if (query.includes('max_copies_limit')) return { value: '50' };
+          return null;
+        },
+        async run() {
+          if (query.includes('INSERT INTO print_jobs')) {
+            throw new Error('D1 write failed');
+          }
+          return { meta: { changes: 1 } };
+        }
+      };
+    }
+  };
+
+  const api = new PrintBridgeApi({
+    apiKey: TEST_AGENT_KEY,
+    adminPassword: TEST_ADMIN_PASSWORD,
+    db: failingD1,
+    r2: mockR2,
+    isProduction: true
+  });
+
+  await assert.rejects(
+    async () => api.createJob({
+      tenantId: 'dtc-office',
+      userId: 'guest_user',
+      userEmail: 'guest@office.local',
+      guestName: 'Guest',
+      printerId: 'hp-laserjet-m1136',
+      filename: 'rollback.pdf',
+      fileBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]),
+      settings: defaultSettings
+    }),
+    /D1 write failed/
+  );
+  assert.equal(r2Objects.size, 0);
+  assert.equal(deletedKeys.length, 1);
+});
+
+test('Phase 2: updateJobStatus rejects expired lease token', async () => {
+  const api = new PrintBridgeApi({
+    apiKey: TEST_AGENT_KEY,
+    adminPassword: TEST_ADMIN_PASSWORD
+  });
+
+  const created = await api.createJob({
+    tenantId: 'dtc-office',
+    userId: 'guest_user',
+    userEmail: 'guest@office.local',
+    guestName: 'Guest',
+    printerId: 'hp-laserjet-m1136',
+    filename: 'lease.pdf',
+    fileBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]),
+    settings: defaultSettings
+  });
+  assert.equal(created.success, true);
+
+  const claimed = await api.claimJob({
+    agentId: 'gw-win10',
+    agentVersion: '1.0.0',
+    supportedPrinters: ['hp-laserjet-m1136'],
+    leaseDurationSeconds: -10 // already expired
+  }, TEST_AGENT_KEY);
+  assert.ok(claimed.job && claimed.leaseToken);
+
+  const updateRes = await api.updateJobStatus({
+    jobId: claimed.job!.id,
+    agentId: 'gw-win10',
+    leaseToken: claimed.leaseToken!,
+    status: 'completed'
+  }, TEST_AGENT_KEY);
+  assert.equal(updateRes.success, false);
+  assert.equal(updateRes.statusCode, 403);
+  assert.match(updateRes.error || '', /expired/i);
+});
+
+test('Phase 2: public HTTP endpoints reject invalid base64 and omit r2StorageKey', async () => {
+  const env = {
+    ENVIRONMENT: 'development',
+    GATEWAY_API_KEY: TEST_AGENT_KEY,
+    ADMIN_PASSWORD: TEST_ADMIN_PASSWORD
+  };
+
+  // Invalid base64 returns 400 instead of 500
+  const badB64Req = new Request('https://example.com/api/jobs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      guestName: 'Guest',
+      printerId: 'hp-laserjet-m1136',
+      filename: 'bad.pdf',
+      fileBase64: '!!!not-valid-base64!!!',
+      settings: defaultSettings
+    })
+  });
+  const badB64Res = await workerHandler.fetch(badB64Req, env);
+  assert.equal(badB64Res.status, 400);
+
+  // Valid upload omits r2StorageKey in response
+  const pdfB64 = btoa('%PDF-1.4\n');
+  const okReq = new Request('https://example.com/api/jobs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      guestName: 'Guest',
+      printerId: 'hp-laserjet-m1136',
+      filename: 'clean.pdf',
+      fileBase64: pdfB64,
+      settings: defaultSettings
+    })
+  });
+  const okRes = await workerHandler.fetch(okReq, env);
+  assert.equal(okRes.status, 201);
+  const okJson: any = await okRes.json();
+  assert.equal(okJson.job.r2StorageKey, undefined);
+
+  // Public status lookup also omits r2StorageKey
+  const statusReq = new Request(`https://example.com/api/jobs/${okJson.job.id}?receiptToken=${okJson.receiptToken}`);
+  const statusRes = await workerHandler.fetch(statusReq, env);
+  assert.equal(statusRes.status, 200);
+  const statusJson: any = await statusRes.json();
+  assert.equal(statusJson.r2StorageKey, undefined);
+});
+

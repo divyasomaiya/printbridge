@@ -10,6 +10,8 @@ import {
   MOCK_PRINTER_CAPABILITY,
   validatePrintSettings,
   validateUploadedFile,
+  sanitizeFilename,
+  MAX_FILE_SIZE_BYTES,
   LEASE_DURATION_SECONDS
 } from '@print-bridge/shared';
 
@@ -23,6 +25,7 @@ export interface Env {
   ADMIN_PASSWORD?: string; // Private admin password for /admin
   CF_ACCESS_AUD?: string;
   CF_ACCESS_TEAM_DOMAIN?: string;
+  TURNSTILE_SECRET_KEY?: string; // Optional Cloudflare Turnstile secret for guest upload abuse protection
   DEFAULT_TENANT_ID?: string;
 }
 
@@ -71,9 +74,32 @@ async function signHmacSha256(secret: string, data: string): Promise<string> {
     .replace(/=+$/, '');
 }
 
+/**
+ * Constant-time string comparison to reduce timing side-channel risk on secrets/HMACs.
+ */
+function timingSafeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const aBytes = enc.encode(a);
+  const bBytes = enc.encode(b);
+  const maxLen = Math.max(aBytes.length, bBytes.length);
+  let diff = aBytes.length ^ bBytes.length;
+  for (let i = 0; i < maxLen; i++) {
+    diff |= (aBytes[i] ?? 0) ^ (bBytes[i] ?? 0);
+  }
+  return diff === 0;
+}
+
+/**
+ * Strips internal storage keys before returning job metadata to public/guest callers.
+ */
+function toPublicJobResponse(job: PrintJob): Omit<PrintJob, 'r2StorageKey'> {
+  const { r2StorageKey: _omitted, ...publicJob } = job;
+  return publicJob;
+}
+
 async function verifyHmacSha256(secret: string, data: string, signatureBase64Url: string): Promise<boolean> {
   const expectedSig = await signHmacSha256(secret, data);
-  return expectedSig === signatureBase64Url;
+  return timingSafeEqual(expectedSig, signatureBase64Url);
 }
 
 const ALLOWED_STATUS_TRANSITIONS: Record<JobStatus, JobStatus[]> = {
@@ -256,7 +282,7 @@ export class PrintBridgeApi {
     if (!this.adminPassword) {
       return { success: false, error: 'Admin password not configured on server (ADMIN_PASSWORD missing).' };
     }
-    if (password !== this.adminPassword) {
+    if (typeof password !== 'string' || !timingSafeEqual(password, this.adminPassword)) {
       return { success: false, error: 'Invalid admin password.' };
     }
 
@@ -415,11 +441,12 @@ export class PrintBridgeApi {
   }
 
   async exchangeSession(passkey: string): Promise<{ success: boolean; token?: string; error?: string }> {
-    const secret = this.employeeAuthSecret || this.adminPassword;
-    if (!secret) {
-      return { success: false, error: 'Server authentication secret not configured.' };
+    // STRICT CREDENTIAL ISOLATION:
+    // Employee session exchange must NEVER accept ADMIN_PASSWORD as a fallback.
+    if (!this.employeeAuthSecret) {
+      return { success: false, error: 'Employee authentication secret not configured (EMPLOYEE_AUTH_SECRET missing).' };
     }
-    if (passkey !== secret) {
+    if (typeof passkey !== 'string' || !timingSafeEqual(passkey, this.employeeAuthSecret)) {
       return { success: false, error: 'Invalid office passkey.' };
     }
 
@@ -446,8 +473,9 @@ export class PrintBridgeApi {
 
   async getAdminQueue(tenantId?: string): Promise<PrintJob[]> {
     if (this.db) {
-      let query = 'SELECT * FROM print_jobs ORDER BY created_at DESC LIMIT 50';
-      const rows = await this.db.prepare(query).all();
+      const rows = tenantId
+        ? await this.db.prepare('SELECT * FROM print_jobs WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 50').bind(tenantId).all()
+        : await this.db.prepare('SELECT * FROM print_jobs ORDER BY created_at DESC LIMIT 50').all();
       return (rows.results || []).map((row: any) => ({
         id: row.id,
         tenantId: row.tenant_id,
@@ -534,16 +562,21 @@ export class PrintBridgeApi {
       return { success: false, error: valSettings.error };
     }
 
-    const fileVal = validateUploadedFile(params.filename, params.fileBytes.length, params.fileBytes.slice(0, 16));
+    const safeFilename = sanitizeFilename(params.filename);
+    if (!safeFilename) {
+      return { success: false, error: 'Invalid or unsafe filename.' };
+    }
+
+    const fileVal = validateUploadedFile(safeFilename, params.fileBytes.length, params.fileBytes.slice(0, 16));
     if (!fileVal.isValid || !fileVal.format) {
       return { success: false, error: fileVal.error };
     }
 
     const jobId = generateSecureToken('job');
     const receiptToken = generateSecureToken('rcpt');
-    const storageKey = `uploads/${params.tenantId}/${jobId}/${params.filename}`;
+    const storageKey = `uploads/${params.tenantId}/${jobId}/${safeFilename}`;
 
-    const displayName = params.guestName || params.employeeName || 'Anonymous';
+    const displayName = (params.guestName || params.employeeName || 'Anonymous').trim().slice(0, 120);
 
     const newJob: PrintJob = {
       id: jobId,
@@ -553,7 +586,7 @@ export class PrintBridgeApi {
       employeeName: displayName,
       printerId: printer.id,
       printerName: printer.name,
-      originalFileName: params.filename,
+      originalFileName: safeFilename,
       fileSizeBytes: params.fileBytes.length,
       fileFormat: fileVal.format,
       mimeType: 'application/octet-stream',
@@ -572,19 +605,33 @@ export class PrintBridgeApi {
     }
 
     if (this.db) {
-      await this.db.prepare(`
-        INSERT INTO print_jobs (
-          id, tenant_id, user_id, user_email, employee_name, receipt_token, printer_id, printer_name,
-          original_filename, file_size_bytes, file_format, mime_type,
-          r2_storage_key, settings_json, status, status_message, lease_token, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).bind(
-        newJob.id, newJob.tenantId, newJob.userId, newJob.userEmail, displayName, receiptToken,
-        newJob.printerId, newJob.printerName, newJob.originalFileName,
-        newJob.fileSizeBytes, newJob.fileFormat, newJob.mimeType,
-        newJob.r2StorageKey, JSON.stringify(newJob.settings),
-        newJob.status, newJob.statusMessage, null, newJob.createdAt, newJob.updatedAt
-      ).run();
+      try {
+        await this.db.prepare(`
+          INSERT INTO print_jobs (
+            id, tenant_id, user_id, user_email, employee_name, receipt_token, printer_id, printer_name,
+            original_filename, file_size_bytes, file_format, mime_type,
+            r2_storage_key, settings_json, status, status_message, lease_token, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).bind(
+          newJob.id, newJob.tenantId, newJob.userId, newJob.userEmail, displayName, receiptToken,
+          newJob.printerId, newJob.printerName, newJob.originalFileName,
+          newJob.fileSizeBytes, newJob.fileFormat, newJob.mimeType,
+          newJob.r2StorageKey, JSON.stringify(newJob.settings),
+          newJob.status, newJob.statusMessage, null, newJob.createdAt, newJob.updatedAt
+        ).run();
+      } catch (dbErr) {
+        // Prevent orphaned R2 object if D1 insert fails
+        try {
+          if (this.r2) {
+            await this.r2.delete(storageKey);
+          } else {
+            this.storage.delete(storageKey);
+          }
+        } catch (cleanupErr) {
+          console.error('Failed to clean up orphaned storage object after D1 insert error:', cleanupErr);
+        }
+        throw dbErr;
+      }
     } else {
       this.jobs.set(jobId, newJob);
       this.receiptTokens.set(jobId, receiptToken);
@@ -817,20 +864,26 @@ export class PrintBridgeApi {
       return { success: false, error: `Invalid state transition from '${job.status}' to '${req.status}'.`, statusCode: 400 };
     }
 
+    const now = Date.now();
     const candidateHash = await sha256Hex(req.leaseToken);
     if (this.db) {
       const row = await this.db.prepare('SELECT lease_token, lease_expires_at FROM print_jobs WHERE id = ?').bind(req.jobId).first();
       if (!row || row.lease_token !== candidateHash) {
         return { success: false, error: 'Invalid lease token.', statusCode: 403 };
       }
+      if (row.lease_expires_at && row.lease_expires_at < now) {
+        return { success: false, error: 'Job lease has expired.', statusCode: 403 };
+      }
     } else {
       const storedHash = this.leaseHashes.get(req.jobId);
       if (!storedHash || storedHash !== candidateHash) {
         return { success: false, error: 'Invalid lease token.', statusCode: 403 };
       }
+      if (job.leaseExpiresAt && job.leaseExpiresAt < now) {
+        return { success: false, error: 'Job lease has expired.', statusCode: 403 };
+      }
     }
 
-    const now = Date.now();
     const completedAt = req.status === 'completed' ? now : null;
 
     if (this.db) {
@@ -989,12 +1042,27 @@ export default {
       // Supports Public Guest Submission (requires only guestName) OR authenticated employee
       if (url.pathname === '/api/jobs' && request.method === 'POST') {
         const body: any = await request.json();
-        const fileBytes = Uint8Array.from(atob(body.fileBase64), c => c.charCodeAt(0));
+        if (typeof body?.fileBase64 !== 'string' || body.fileBase64.length === 0) {
+          return new Response(JSON.stringify({ error: 'Missing file payload.' }), { status: 400, headers });
+        }
+        // Reject oversized base64 payloads before decoding (base64 is ~4/3 of binary size)
+        const maxBase64Len = Math.ceil(MAX_FILE_SIZE_BYTES * 4 / 3) + 16;
+        if (body.fileBase64.length > maxBase64Len) {
+          return new Response(JSON.stringify({ error: `File size exceeds maximum allowed limit (${MAX_FILE_SIZE_BYTES / (1024 * 1024)} MB).` }), { status: 413, headers });
+        }
+        let fileBytes: Uint8Array;
+        try {
+          const decoded = atob(body.fileBase64);
+          fileBytes = Uint8Array.from(decoded, c => c.charCodeAt(0));
+        } catch {
+          return new Response(JSON.stringify({ error: 'Invalid base64 file payload.' }), { status: 400, headers });
+        }
 
-        let tenantId = 'dtc-office';
+        let tenantId = env.DEFAULT_TENANT_ID || 'dtc-office';
         let userId = 'guest_user';
         let userEmail = 'guest@office.local';
-        let guestName = body.guestName?.trim();
+        let guestName = typeof body.guestName === 'string' ? body.guestName.trim() : '';
+        let isAuthenticated = false;
 
         // Check if caller provided employee session / Access token
         try {
@@ -1002,6 +1070,7 @@ export default {
           userId = auth.userId;
           userEmail = auth.userEmail;
           tenantId = auth.tenantId;
+          isAuthenticated = true;
           if (!guestName) guestName = auth.userId;
         } catch {
           // Public Guest Printing: name is required to identify print job
@@ -1010,6 +1079,31 @@ export default {
               status: 400,
               headers
             });
+          }
+        }
+
+        // Optional Cloudflare Turnstile bot protection for public guest uploads
+        if (!isAuthenticated && env.TURNSTILE_SECRET_KEY) {
+          const turnstileToken = typeof body.turnstileToken === 'string' ? body.turnstileToken.trim() : '';
+          if (!turnstileToken) {
+            return new Response(JSON.stringify({ error: 'Verification challenge required.' }), { status: 403, headers });
+          }
+          try {
+            const formData = new URLSearchParams();
+            formData.append('secret', env.TURNSTILE_SECRET_KEY);
+            formData.append('response', turnstileToken);
+            const remoteIp = request.headers.get('CF-Connecting-IP');
+            if (remoteIp) formData.append('remoteip', remoteIp);
+            const verifyRes = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+              method: 'POST',
+              body: formData
+            });
+            const verifyJson: any = verifyRes.ok ? await verifyRes.json() : null;
+            if (!verifyJson?.success) {
+              return new Response(JSON.stringify({ error: 'Verification challenge failed.' }), { status: 403, headers });
+            }
+          } catch {
+            return new Response(JSON.stringify({ error: 'Verification service unavailable.' }), { status: 503, headers });
           }
         }
 
@@ -1024,7 +1118,11 @@ export default {
           settings: body.settings
         });
 
-        return new Response(JSON.stringify(res), {
+        const responsePayload = res.job
+          ? { ...res, job: toPublicJobResponse(res.job) }
+          : res;
+
+        return new Response(JSON.stringify(responsePayload), {
           status: res.success ? 201 : 400,
           headers
         });
@@ -1122,7 +1220,7 @@ export default {
             headers
           });
         }
-        return new Response(JSON.stringify(job), { headers });
+        return new Response(JSON.stringify(toPublicJobResponse(job)), { headers });
       }
 
       // Agent claim endpoint
@@ -1148,11 +1246,12 @@ export default {
           });
         }
 
+        const safeDlName = sanitizeFilename(dlRes.filename || 'document') || 'document';
         return new Response(dlRes.fileBytes.buffer as ArrayBuffer, {
           status: 200,
           headers: {
             'Content-Type': dlRes.mimeType || 'application/octet-stream',
-            'Content-Disposition': `attachment; filename="${dlRes.filename || 'document'}"`
+            'Content-Disposition': `attachment; filename="${safeDlName}"`
           }
         });
       }
