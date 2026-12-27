@@ -1,5 +1,12 @@
 # Changelog — Print Bridge by DTC
 
+## Phase 3.1 — Batch 4 (2026-12-27) — Complete Admin/Staff Portal & Secure Staging Deployment
+- Upgraded `apps/web/public/admin.html` and `apps/web/public/admin.js` with Admin & Staff login, mandatory first-login password change, Overview & Live Gateway Status, Print Queue, Print History & CSV export, Staff Management (create/temp password/revoke sessions), and Retention Policy summary using XSS-safe `textContent` DOM rendering.
+- Applied incremental migration `0002_phase3_1_staff_and_retention.sql` to **staging D1 only** (`print-bridge-d1-staging`, `090f9c11-b624-496f-9107-36e0ba752453`, now 8 tables).
+- Updated staging R2 (`print-bridge-documents-staging`) lifecycle rule `delete-temp-documents` to **2 days (`172800s`)** for 48-hour pending document retention.
+- Deployed `print-bridge-api-staging` (Version `307950b8-cf2d-419a-a0ee-b255fdc01f4e`) to `https://print-bridge-api-staging.yapxyz19.workers.dev`.
+- Verified **10/10** live staging smoke tests and **31/31** Node.js tests.
+
 ## Phase 3.1 — Batch 3 (2026-12-27) — Chrome-Style Print UI, Preview & HTTP Route Integration
 - Wired HTTP routes in `apps/api/src/index.ts` for `/api/staff/login`, `/api/staff/change-password`, `/api/staff/me/history`, `/api/admin/staff`, `/api/admin/staff/:id/revoke-sessions`, `/api/agent/heartbeat`, `/api/admin/gateway-status`, `/api/admin/history`, and `/api/admin/history/export` (with 401/403 enforcement).
 - Upgraded `apps/web/public/index.html` and `apps/web/public/app.js` to a responsive Chrome-style print UI with dynamic `/api/printers` loading (removed hardcoded physical printer), expandable More Settings (paper size, pages per sheet, margins, scale %, duplex, collate, headers/footers, background graphics, priority, schedule), browser-side PDF/image source preview with zoom & orientation, and explanatory disabled states.

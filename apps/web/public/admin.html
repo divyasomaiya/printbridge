@@ -3,94 +3,173 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Print Bridge — Admin Dashboard</title>
+  <title>Print Bridge — Staff &amp; Admin Portal</title>
   <style>
-    :root {
-      --primary: #1e40af;
-      --bg: #f8fafc;
-      --card-bg: #ffffff;
-      --border: #e2e8f0;
-      --text: #0f172a;
-      --text-muted: #64748b;
-      --danger: #b91c1c;
-      --success: #15803d;
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, sans-serif; }
-    body { background: var(--bg); color: var(--text); padding: 20px; line-height: 1.5; }
-    .container { max-width: 900px; margin: 0 auto; }
-    .card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 20px; margin-bottom: 20px; }
-    h1 { font-size: 1.4rem; margin-bottom: 6px; }
-    h2 { font-size: 1.1rem; margin-bottom: 12px; }
-    .btn { padding: 8px 14px; border: none; border-radius: 6px; background: var(--primary); color: white; cursor: pointer; font-weight: 600; }
-    .btn:hover { opacity: 0.9; }
-    .btn-danger { background: var(--danger); font-size: 0.75rem; padding: 4px 8px; }
-    .btn-secondary { background: #64748b; }
-    input[type="text"], input[type="password"], input[type="number"] { width: 100%; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 6px; margin-bottom: 12px; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.8125rem; margin-top: 10px; }
-    th, td { text-align: left; padding: 10px; border-bottom: 1px solid var(--border); }
-    th { background: #f1f5f9; font-weight: 600; }
-    .badge { padding: 2px 6px; border-radius: 4px; font-size: 0.75rem; font-weight: 600; text-transform: uppercase; }
-    .badge-pending { background: #fef3c7; color: #92400e; }
-    .badge-claimed { background: #e0e7ff; color: #3730a3; }
-    .badge-completed { background: #dcfce7; color: #166534; }
-    .badge-failed { background: #fee2e2; color: #991b1b; }
-    .badge-cancelled { background: #f1f5f9; color: #475569; }
-    .controls { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; }
+    :root { --primary:#1a73e8; --bg:#f8fafc; --card:#fff; --border:#e2e8f0; --text:#0f172a; --muted:#64748b; --danger:#b91c1c; --ok:#15803d; }
+    * { box-sizing:border-box; margin:0; padding:0; font-family:system-ui,-apple-system,sans-serif; }
+    body { background:var(--bg); color:var(--text); padding:20px; line-height:1.5; }
+    .container { max-width:1040px; margin:0 auto; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:20px; margin-bottom:16px; }
+    h1 { font-size:1.35rem; } h2 { font-size:1.05rem; margin-bottom:10px; } h3 { font-size:0.92rem; margin-bottom:8px; color:var(--muted); }
+    .topbar { display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; }
+    .topbar a { font-size:0.85rem; color:var(--primary); text-decoration:none; }
+    .btn { padding:7px 12px; border:none; border-radius:6px; background:var(--primary); color:#fff; cursor:pointer; font-weight:600; font-size:0.82rem; }
+    .btn-secondary { background:#475569; } .btn-danger { background:var(--danger); padding:4px 8px; font-size:0.75rem; }
+    input, select { width:100%; padding:7px 10px; border:1px solid #cbd5e1; border-radius:6px; margin-bottom:10px; font-size:0.85rem; }
+    table { width:100%; border-collapse:collapse; font-size:0.8rem; margin-top:8px; }
+    th, td { text-align:left; padding:8px; border-bottom:1px solid var(--border); vertical-align:top; }
+    th { background:#f1f5f9; font-weight:600; }
+    .badge { display:inline-block; padding:2px 6px; border-radius:4px; font-size:0.72rem; font-weight:600; text-transform:uppercase; }
+    .badge-ok { background:#dcfce7; color:#166534; } .badge-warn { background:#fef3c7; color:#92400e; } .badge-err { background:#fee2e2; color:#991b1b; } .badge-muted { background:#f1f5f9; color:#475569; }
+    .tabs { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px; }
+    .tab-btn { padding:6px 12px; border:1px solid var(--border); background:#fff; border-radius:6px; cursor:pointer; font-size:0.82rem; font-weight:600; }
+    .tab-btn.active { background:var(--primary); color:#fff; border-color:var(--primary); }
+    .grid-2 { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+    @media (max-width:720px) { .grid-2 { grid-template-columns:1fr; } }
+    .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:12px; }
+    .msg { font-size:0.82rem; margin-top:8px; color:var(--danger); }
   </style>
 </head>
 <body>
   <div class="container">
-    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+    <div class="topbar">
       <div>
-        <h1>Print Bridge Administrator</h1>
-        <p style="font-size: 0.875rem; color: var(--text-muted);">Office print queue monitor & controls</p>
+        <h1>Print Bridge — Staff &amp; Admin Portal</h1>
+        <p style="font-size:0.82rem;color:var(--muted);">Queue monitor, staff management, history &amp; gateway health</p>
       </div>
-      <div>
-        <a href="/" style="font-size: 0.875rem; color: var(--primary); text-decoration: none;">&larr; Guest Printing Page</a>
-      </div>
+      <a href="/">&larr; Print Interface</a>
     </div>
 
     <!-- Login Card -->
     <div id="loginCard" class="card">
-      <h2>Administrator Login</h2>
-      <div style="max-width: 360px;">
-        <label style="font-size: 0.8125rem; font-weight: 600;">Username</label>
-        <input type="text" id="adminUser" value="admin123" readonly style="background: #f1f5f9;">
-        <label style="font-size: 0.8125rem; font-weight: 600;">Password</label>
-        <input type="password" id="adminPass" placeholder="Enter administrator password">
-        <button id="loginBtn" class="btn">Sign In</button>
+      <div class="grid-2">
+        <div>
+          <h2>Administrator Login</h2>
+          <label style="font-size:0.8rem;font-weight:600;">Username</label>
+          <input type="text" id="adminUser" value="admin123" readonly style="background:#f1f5f9;">
+          <label style="font-size:0.8rem;font-weight:600;">Password</label>
+          <input type="password" id="adminPass" placeholder="Enter administrator password">
+          <button id="loginBtn" class="btn">Admin Sign In</button>
+          <div id="adminLoginMsg" class="msg"></div>
+        </div>
+        <div>
+          <h2>Staff Login</h2>
+          <label style="font-size:0.8rem;font-weight:600;">Staff ID</label>
+          <input type="text" id="staffLoginId" placeholder="e.g. emp001">
+          <label style="font-size:0.8rem;font-weight:600;">Password</label>
+          <input type="password" id="staffLoginPass" placeholder="Enter password or temporary password">
+          <button id="staffLoginBtn" class="btn btn-secondary">Staff Sign In</button>
+          <div id="staffLoginMsg" class="msg"></div>
+        </div>
       </div>
     </div>
 
-    <!-- Dashboard Content -->
-    <div id="dashboardCard" class="card" style="display: none;">
-      <div class="controls">
-        <button id="refreshBtn" class="btn btn-secondary">Refresh Queue</button>
-        <button id="pauseToggleBtn" class="btn">Pause Queue</button>
-        <span id="queueStatusBadge" class="badge badge-completed">Queue Active</span>
-        <button id="logoutBtn" style="margin-left: auto; background: none; border: none; color: var(--text-muted); cursor: pointer;">Sign Out</button>
-      </div>
+    <!-- Mandatory First-Login Password Change -->
+    <div id="changePassCard" class="card" style="display:none;max-width:440px;">
+      <h2>Change Temporary Password Required</h2>
+      <p style="font-size:0.82rem;color:var(--muted);margin-bottom:10px;">You must set a new password (min 8 chars) before accessing Print Bridge.</p>
+      <input type="password" id="cpCurrentPass" placeholder="Current temporary password">
+      <input type="password" id="cpNewPass" placeholder="New password (min 8 chars)">
+      <button id="changePassBtn" class="btn">Update Password</button>
+      <div id="cpMsg" class="msg"></div>
+    </div>
 
-      <h2>Live Print Queue</h2>
+    <!-- Staff Portal View -->
+    <div id="staffCard" class="card" style="display:none;">
+      <div class="row">
+        <strong id="staffWelcome">Staff Portal</strong>
+        <button id="staffRefreshBtn" class="btn btn-secondary">Refresh My History</button>
+        <button id="staffLogoutBtn" style="margin-left:auto;background:none;border:none;color:var(--muted);cursor:pointer;">Sign Out</button>
+      </div>
       <table>
-        <thead>
-          <tr>
-            <th>Time</th>
-            <th>Guest / User</th>
-            <th>Document</th>
-            <th>Format</th>
-            <th>Status</th>
-            <th>Details</th>
-            <th>Action</th>
-          </tr>
-        </thead>
-        <tbody id="queueTableBody">
-          <tr><td colspan="7" style="text-align: center; color: var(--text-muted);">Loading queue...</td></tr>
-        </tbody>
+        <thead><tr><th>Job ID</th><th>Document</th><th>Printer</th><th>Copies</th><th>Status</th><th>Submitted</th></tr></thead>
+        <tbody id="staffHistoryBody"><tr><td colspan="6">Loading...</td></tr></tbody>
       </table>
     </div>
-  </div>
 
+    <!-- Admin Dashboard -->
+    <div id="dashboardCard" style="display:none;">
+      <div class="card">
+        <div class="row">
+          <span id="queueStatusBadge" class="badge badge-warn">Queue Paused</span>
+          <button id="pauseToggleBtn" class="btn">Resume Queue</button>
+          <button id="refreshBtn" class="btn btn-secondary">Refresh All</button>
+          <button id="logoutBtn" style="margin-left:auto;background:none;border:none;color:var(--muted);cursor:pointer;">Sign Out</button>
+        </div>
+        <div class="tabs">
+          <button class="tab-btn active" data-tab="overview">Overview &amp; Gateways</button>
+          <button class="tab-btn" data-tab="queue">Print Queue</button>
+          <button class="tab-btn" data-tab="history">History &amp; CSV</button>
+          <button class="tab-btn" data-tab="staff">Staff Management</button>
+          <button class="tab-btn" data-tab="retention">Retention Policy</button>
+        </div>
+
+        <div id="tab-overview" class="tab-panel">
+          <h3>Live Gateway &amp; Printer Status</h3>
+          <table>
+            <thead><tr><th>Agent ID</th><th>Hostname</th><th>OS</th><th>Status</th><th>Last Seen</th><th>Printers</th></tr></thead>
+            <tbody id="gatewayTableBody"><tr><td colspan="6">No gateway heartbeats yet.</td></tr></tbody>
+          </table>
+        </div>
+
+        <div id="tab-queue" class="tab-panel" style="display:none;">
+          <h3>Live Print Queue</h3>
+          <table>
+            <thead><tr><th>Time</th><th>User</th><th>Document</th><th>Printer</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody id="queueTableBody"><tr><td colspan="6">Loading...</td></tr></tbody>
+          </table>
+        </div>
+
+        <div id="tab-history" class="tab-panel" style="display:none;">
+          <div class="row">
+            <input type="text" id="historySearch" placeholder="Search job, user, file..." style="max-width:240px;margin:0;">
+            <select id="historyStatus" style="max-width:160px;margin:0;">
+              <option value="">All statuses</option>
+              <option value="pending">Pending</option>
+              <option value="claimed">Claimed</option>
+              <option value="completed">Completed</option>
+              <option value="failed">Failed</option>
+              <option value="cancelled">Cancelled</option>
+            </select>
+            <button id="historyFilterBtn" class="btn btn-secondary">Filter</button>
+            <button id="exportCsvBtn" class="btn">Export CSV</button>
+          </div>
+          <table>
+            <thead><tr><th>Job ID</th><th>User</th><th>Role</th><th>Document</th><th>Printer</th><th>Copies</th><th>Status</th></tr></thead>
+            <tbody id="historyTableBody"><tr><td colspan="7">Loading...</td></tr></tbody>
+          </table>
+        </div>
+
+        <div id="tab-staff" class="tab-panel" style="display:none;">
+          <h3>Create Staff Account</h3>
+          <div class="grid-2" style="margin-bottom:12px;">
+            <input type="text" id="newStaffId" placeholder="Staff ID (e.g. emp002)">
+            <input type="text" id="newStaffName" placeholder="Display Name">
+            <input type="text" id="newStaffEmail" placeholder="Email">
+            <input type="password" id="newStaffTempPass" placeholder="Temporary password (min 8 chars)">
+            <select id="newStaffRole"><option value="staff">Staff</option><option value="admin">Administrator</option></select>
+            <button id="createStaffBtn" class="btn" style="align-self:start;">Create Staff</button>
+          </div>
+          <div id="staffAdminMsg" class="msg" style="margin-bottom:10px;"></div>
+          <table>
+            <thead><tr><th>Staff ID</th><th>Name</th><th>Role</th><th>Status</th><th>Last Login</th><th>Action</th></tr></thead>
+            <tbody id="staffTableBody"><tr><td colspan="6">Loading...</td></tr></tbody>
+          </table>
+        </div>
+
+        <div id="tab-retention" class="tab-panel" style="display:none;">
+          <h3>Automatic Retention Policy</h3>
+          <ul style="padding-left:18px;font-size:0.85rem;">
+            <li><strong>Completed / failed / cancelled documents:</strong> eligible for R2 deletion 48 minutes after completion/failure.</li>
+            <li><strong>Pending documents:</strong> maximum retention 48 hours.</li>
+            <li><strong>Print history &amp; audit logs:</strong> 48 hours.</li>
+            <li><strong>Staff accounts, printers &amp; configuration:</strong> persistent (never deleted by cleanup).</li>
+            <li><strong>Active jobs (claimed/rendering/spooling):</strong> never deleted while processing.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
   <script src="/admin.js"></script>
 </body>
 </html>
