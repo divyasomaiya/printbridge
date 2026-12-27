@@ -683,3 +683,65 @@ const TEST_ADMIN_PASSWORD = 'super-secret-admin-pw';
         }]);
     strict_1.default.match(csv, /"'=CMD\|calc"/);
 });
+(0, node_test_1.default)('Phase 3.1 Batch 3: HTTP routes enforce auth on staff, heartbeat, history, and CSV export', async () => {
+    const env = {
+        ENVIRONMENT: 'development',
+        GATEWAY_API_KEY: TEST_AGENT_KEY,
+        ADMIN_PASSWORD: TEST_ADMIN_PASSWORD
+    };
+    // Unauthenticated admin endpoints return 401
+    for (const path of ['/api/admin/staff', '/api/admin/gateway-status', '/api/admin/history', '/api/admin/history/export']) {
+        const res = await index_js_1.default.fetch(new Request(`https://example.com${path}`), env);
+        strict_1.default.equal(res.status, 401, `Expected 401 for unauth ${path}`);
+    }
+    // Admin login
+    const loginRes = await index_js_1.default.fetch(new Request('https://example.com/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin123', password: TEST_ADMIN_PASSWORD })
+    }), env);
+    strict_1.default.equal(loginRes.status, 200);
+    const { token: adminToken } = await loginRes.json();
+    // Create staff via HTTP
+    const createRes = await index_js_1.default.fetch(new Request('https://example.com/api/admin/staff', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ staffId: 'http_emp1', displayName: 'HTTP Staff', email: 'h@office.local', role: 'staff', tempPassword: 'TempPassword#9' })
+    }), env);
+    strict_1.default.equal(createRes.status, 201);
+    const createdJson = await createRes.json();
+    strict_1.default.equal(createdJson.user.passwordHash, undefined);
+    // Staff login via HTTP
+    const staffLoginRes = await index_js_1.default.fetch(new Request('https://example.com/api/staff/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ staffId: 'http_emp1', password: 'TempPassword#9' })
+    }), env);
+    strict_1.default.equal(staffLoginRes.status, 200);
+    const staffLoginJson = await staffLoginRes.json();
+    strict_1.default.equal(staffLoginJson.mustChangePassword, true);
+    // Non-admin staff token blocked from /api/admin/staff with 403
+    const forbiddenRes = await index_js_1.default.fetch(new Request('https://example.com/api/admin/staff', {
+        headers: { Authorization: `Bearer ${staffLoginJson.token}` }
+    }), env);
+    strict_1.default.equal(forbiddenRes.status, 403);
+    // Gateway heartbeat via HTTP
+    const badHb = await index_js_1.default.fetch(new Request('https://example.com/api/agent/heartbeat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Agent-Key': 'wrong' },
+        body: JSON.stringify({ agentId: 'pc4', hostname: 'PC4', osVersion: 'Win10', printers: [] })
+    }), env);
+    strict_1.default.equal(badHb.status, 401);
+    const okHb = await index_js_1.default.fetch(new Request('https://example.com/api/agent/heartbeat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Agent-Key': TEST_AGENT_KEY },
+        body: JSON.stringify({ agentId: 'pc4', hostname: 'PC4', osVersion: 'Win10', printers: [{ id: 'mock-printer-test', isOnline: true }] })
+    }), env);
+    strict_1.default.equal(okHb.status, 200);
+    // Admin CSV export returns text/csv
+    const csvRes = await index_js_1.default.fetch(new Request('https://example.com/api/admin/history/export', {
+        headers: { Authorization: `Bearer ${adminToken}` }
+    }), env);
+    strict_1.default.equal(csvRes.status, 200);
+    strict_1.default.match(csvRes.headers.get('Content-Type') || '', /text\/csv/);
+});

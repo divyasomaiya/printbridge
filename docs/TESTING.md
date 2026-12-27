@@ -17,8 +17,8 @@ node --test tests/**/*.test.js
 dotnet test apps/windows-agent/PrintBridgeAgent.Tests/PrintBridgeAgent.Tests.csproj
 ```
 
-## Current Test Counts (Phase 2.1)
-- **Node.js / TypeScript**: **24 passed, 0 failed** (`tests/api/api.test.js`, `tests/e2e/e2e.test.js`, `tests/renderers/renderers.test.js`, `tests/shared/shared.test.js`)
+## Current Test Counts (Phase 3.1 Batch 3)
+- **Node.js / TypeScript**: **31 passed, 0 failed** (`tests/api/api.test.js`, `tests/e2e/e2e.test.js`, `tests/renderers/renderers.test.js`, `tests/shared/shared.test.js`)
 - **.NET xUnit**: **8 passed, 0 failed** (`apps/windows-agent/PrintBridgeAgent.Tests/PrintBridgeAgent.Tests.csproj`)
 
 ## Continuous Integration

@@ -1,5 +1,10 @@
 # Changelog — Print Bridge by DTC
 
+## Phase 3.1 — Batch 3 (2026-12-27) — Chrome-Style Print UI, Preview & HTTP Route Integration
+- Wired HTTP routes in `apps/api/src/index.ts` for `/api/staff/login`, `/api/staff/change-password`, `/api/staff/me/history`, `/api/admin/staff`, `/api/admin/staff/:id/revoke-sessions`, `/api/agent/heartbeat`, `/api/admin/gateway-status`, `/api/admin/history`, and `/api/admin/history/export` (with 401/403 enforcement).
+- Upgraded `apps/web/public/index.html` and `apps/web/public/app.js` to a responsive Chrome-style print UI with dynamic `/api/printers` loading (removed hardcoded physical printer), expandable More Settings (paper size, pages per sheet, margins, scale %, duplex, collate, headers/footers, background graphics, priority, schedule), browser-side PDF/image source preview with zoom & orientation, and explanatory disabled states.
+- Added Batch 3 HTTP route authorization/integration test (Node.js suite now **31 passed, 0 failed**).
+
 ## Phase 3.1 — Batch 2 (2026-12-27) — Staff RBAC, Overnight Queue, Heartbeat & PC4 Service Docs
 - Implemented `createStaffUser()`, `staffLogin()`, `changeStaffPassword()`, `revokeStaffSessions()`, and `listStaffUsers()` in `apps/api/src/index.ts` (PBKDF2-SHA256 100k iterations, `mustChangePassword` enforcement, privilege-escalation guard blocking non-`super_admin` from creating `super_admin`, no exposed hashes/salts).
 - Updated `claimJob()` to enforce `mock-printer-test` in staging, skip future `scheduledAt` jobs, prioritize `high` before `normal`, and never re-claim `rendering`/`spooling` jobs.

@@ -1586,6 +1586,153 @@ export default {
         return new Response(JSON.stringify({ success: true, settings }), { headers });
       }
 
+      // ---- Phase 3.1 Batch 3: Staff, Heartbeat, History & CSV Export HTTP Routes ----
+
+      if (url.pathname === '/api/staff/login' && request.method === 'POST') {
+        const body: any = await request.json();
+        const res = await api.staffLogin(body.staffId, body.password);
+        return new Response(JSON.stringify(res), { status: res.success ? 200 : 401, headers });
+      }
+
+      if (url.pathname === '/api/staff/change-password' && request.method === 'POST') {
+        const body: any = await request.json();
+        const res = await api.changeStaffPassword(body.staffId, body.currentPassword, body.newPassword);
+        return new Response(JSON.stringify(res), { status: res.success ? 200 : 400, headers });
+      }
+
+      if (url.pathname === '/api/staff/me/history' && request.method === 'GET') {
+        let authContext: AuthContext;
+        try {
+          authContext = await api.authenticateEmployee(request.headers);
+        } catch (authErr: any) {
+          return new Response(JSON.stringify({ error: authErr.message }), { status: 401, headers });
+        }
+        const jobs = await api.getPrintHistory({ userId: authContext.userId });
+        return new Response(JSON.stringify(jobs.map(toPublicJobResponse)), { headers });
+      }
+
+      if (url.pathname === '/api/admin/staff' && request.method === 'GET') {
+        try {
+          const authContext = await api.authenticateEmployee(request.headers);
+          if (!authContext.isAdmin) {
+            return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required.' }), { status: 403, headers });
+          }
+        } catch (authErr: any) {
+          return new Response(JSON.stringify({ error: authErr.message }), { status: 401, headers });
+        }
+        const staff = await api.listStaffUsers();
+        return new Response(JSON.stringify(staff), { headers });
+      }
+
+      if (url.pathname === '/api/admin/staff' && request.method === 'POST') {
+        let authContext: AuthContext;
+        try {
+          authContext = await api.authenticateEmployee(request.headers);
+          if (!authContext.isAdmin) {
+            return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required.' }), { status: 403, headers });
+          }
+        } catch (authErr: any) {
+          return new Response(JSON.stringify({ error: authErr.message }), { status: 401, headers });
+        }
+        const body: any = await request.json();
+        const res = await api.createStaffUser({
+          staffId: body.staffId,
+          displayName: body.displayName,
+          email: body.email,
+          role: body.role || 'staff',
+          tempPassword: body.tempPassword,
+          maxCopiesLimit: body.maxCopiesLimit,
+          actorRole: authContext.role || 'admin'
+        });
+        return new Response(JSON.stringify(res), { status: res.success ? 201 : 400, headers });
+      }
+
+      if (url.pathname.startsWith('/api/admin/staff/') && url.pathname.endsWith('/revoke-sessions') && request.method === 'POST') {
+        try {
+          const authContext = await api.authenticateEmployee(request.headers);
+          if (!authContext.isAdmin) {
+            return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required.' }), { status: 403, headers });
+          }
+        } catch (authErr: any) {
+          return new Response(JSON.stringify({ error: authErr.message }), { status: 401, headers });
+        }
+        const id = url.pathname.replace('/api/admin/staff/', '').replace('/revoke-sessions', '');
+        const res = await api.revokeStaffSessions(id);
+        return new Response(JSON.stringify(res), { status: res.success ? 200 : 404, headers });
+      }
+
+      if (url.pathname === '/api/agent/heartbeat' && request.method === 'POST') {
+        const agentKey = request.headers.get('X-Agent-Key');
+        const body: any = await request.json();
+        try {
+          const res = await api.recordGatewayHeartbeat({
+            agentId: body.agentId,
+            hostname: body.hostname || body.agentId,
+            osVersion: body.osVersion || 'unknown',
+            printers: Array.isArray(body.printers) ? body.printers : []
+          }, agentKey);
+          return new Response(JSON.stringify(res), { headers });
+        } catch (e: any) {
+          return new Response(JSON.stringify({ error: e.message }), { status: 401, headers });
+        }
+      }
+
+      if (url.pathname === '/api/admin/gateway-status' && request.method === 'GET') {
+        try {
+          const authContext = await api.authenticateEmployee(request.headers);
+          if (!authContext.isAdmin) {
+            return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required.' }), { status: 403, headers });
+          }
+        } catch (authErr: any) {
+          return new Response(JSON.stringify({ error: authErr.message }), { status: 401, headers });
+        }
+        const statuses = await api.getGatewayStatuses();
+        return new Response(JSON.stringify(statuses), { headers });
+      }
+
+      if (url.pathname === '/api/admin/history' && request.method === 'GET') {
+        try {
+          const authContext = await api.authenticateEmployee(request.headers);
+          if (!authContext.isAdmin) {
+            return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required.' }), { status: 403, headers });
+          }
+        } catch (authErr: any) {
+          return new Response(JSON.stringify({ error: authErr.message }), { status: 401, headers });
+        }
+        const jobs = await api.getPrintHistory({
+          status: url.searchParams.get('status') || undefined,
+          role: url.searchParams.get('role') || undefined,
+          printerId: url.searchParams.get('printerId') || undefined,
+          query: url.searchParams.get('q') || undefined
+        });
+        return new Response(JSON.stringify(jobs.map(toPublicJobResponse)), { headers });
+      }
+
+      if (url.pathname === '/api/admin/history/export' && request.method === 'GET') {
+        try {
+          const authContext = await api.authenticateEmployee(request.headers);
+          if (!authContext.isAdmin) {
+            return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required.' }), { status: 403, headers });
+          }
+        } catch (authErr: any) {
+          return new Response(JSON.stringify({ error: authErr.message }), { status: 401, headers });
+        }
+        const jobs = await api.getPrintHistory({
+          status: url.searchParams.get('status') || undefined,
+          role: url.searchParams.get('role') || undefined,
+          printerId: url.searchParams.get('printerId') || undefined,
+          query: url.searchParams.get('q') || undefined
+        });
+        const csv = api.exportHistoryCsv(jobs);
+        return new Response(csv, {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/csv; charset=utf-8',
+            'Content-Disposition': 'attachment; filename="printbridge-history.csv"'
+          }
+        });
+      }
+
       // Query job status:
       // Authorized via either unguessable receiptToken query param (guest receipt) OR employee auth header
       if (url.pathname.startsWith('/api/jobs/') && request.method === 'GET') {

@@ -6,375 +6,220 @@
   <title>Print Bridge by DTC — Universal Cloud Printing</title>
   <style>
     :root {
-      --primary: #1e40af;
-      --primary-hover: #1d4ed8;
-      --bg: #f8fafc;
-      --card-bg: #ffffff;
-      --border: #e2e8f0;
-      --text: #0f172a;
-      --text-muted: #64748b;
-      --warning: #b45309;
-      --warning-bg: #fffbeb;
-      --success: #15803d;
-      --success-bg: #f0fdf4;
-      --danger: #b91c1c;
-      --danger-bg: #fef2f2;
+      --primary: #1a73e8;
+      --primary-hover: #1557b0;
+      --bg: #f1f3f4;
+      --panel: #ffffff;
+      --border: #dadce0;
+      --text: #202124;
+      --muted: #5f6368;
+      --warn-bg: #fef7e0;
+      --warn-fg: #b06000;
+      --ok-bg: #e6f4ea;
+      --ok-fg: #137333;
+      --err-bg: #fce8e6;
+      --err-fg: #c5221f;
     }
-
-    * {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    }
-
-    body {
-      background-color: var(--bg);
-      color: var(--text);
-      line-height: 1.5;
-      padding: 16px;
-    }
-
-    .container {
-      max-width: 680px;
-      margin: 0 auto;
-    }
-
-    header {
-      margin-bottom: 24px;
-      text-align: center;
-    }
-
-    header h1 {
-      font-size: 1.5rem;
-      font-weight: 700;
-      color: var(--text);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-    }
-
-    header p {
-      font-size: 0.875rem;
-      color: var(--text-muted);
-      margin-top: 4px;
-    }
-
-    .card {
-      background: var(--card-bg);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 20px;
-      box-shadow: 0 1px 3px rgba(0,0,0,0.05);
-      margin-bottom: 16px;
-    }
-
-    .dropzone {
-      border: 2px dashed #cbd5e1;
-      border-radius: 8px;
-      padding: 24px;
-      text-align: center;
-      background: #f8fafc;
-      cursor: pointer;
-      transition: border-color 0.2s, background 0.2s;
-    }
-
-    .dropzone.dragover {
-      border-color: var(--primary);
-      background: #eff6ff;
-    }
-
-    .dropzone svg {
-      width: 40px;
-      height: 40px;
-      color: var(--primary);
-      margin-bottom: 8px;
-    }
-
-    .dropzone p {
-      font-size: 0.875rem;
-      color: var(--text);
-      font-weight: 500;
-    }
-
-    .dropzone span {
-      font-size: 0.75rem;
-      color: var(--text-muted);
-    }
-
-    .file-pill {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      background: #eff6ff;
-      border: 1px solid #bfdbfe;
-      border-radius: 6px;
-      padding: 8px 12px;
-      margin-top: 12px;
-      font-size: 0.875rem;
-    }
-
-    .grid-2 {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 16px;
-    }
-
-    @media (max-width: 480px) {
-      .grid-2 {
-        grid-template-columns: 1fr;
-      }
-    }
-
-    .form-group {
-      margin-bottom: 16px;
-    }
-
-    .form-group label {
-      display: block;
-      font-size: 0.8125rem;
-      font-weight: 600;
-      color: var(--text);
-      margin-bottom: 6px;
-    }
-
-    select, input[type="text"], input[type="number"] {
-      width: 100%;
-      padding: 8px 12px;
-      border: 1px solid #cbd5e1;
-      border-radius: 6px;
-      font-size: 0.875rem;
-      background: #ffffff;
-      color: var(--text);
-    }
-
-    select:focus, input:focus {
-      outline: 2px solid var(--primary);
-      outline-offset: -1px;
-    }
-
-    .alert {
-      padding: 10px 14px;
-      border-radius: 6px;
-      font-size: 0.8125rem;
-      margin-bottom: 16px;
-    }
-
-    .alert-warning {
-      background: var(--warning-bg);
-      border: 1px solid #fde68a;
-      color: var(--warning);
-    }
-
-    .alert-success {
-      background: var(--success-bg);
-      border: 1px solid #bbf7d0;
-      color: var(--success);
-    }
-
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 100%;
-      padding: 10px 16px;
-      font-size: 0.9375rem;
-      font-weight: 600;
-      border-radius: 6px;
-      border: none;
-      background: var(--primary);
-      color: white;
-      cursor: pointer;
-      transition: background 0.15s;
-    }
-
-    .btn:hover {
-      background: var(--primary-hover);
-    }
-
-    .btn:disabled {
-      background: #94a3b8;
-      cursor: not-allowed;
-    }
-
-    .status-box {
-      margin-top: 16px;
-      border-top: 1px solid var(--border);
-      padding-top: 16px;
-    }
-
-    .status-indicator {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 0.875rem;
-      font-weight: 600;
-    }
-
-    .dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: #94a3b8;
-    }
-    .dot.active {
-      background: #22c55e;
-      box-shadow: 0 0 8px rgba(34, 197, 94, 0.6);
-    }
-
-    .footer-links {
-      text-align: center;
-      font-size: 0.75rem;
-      color: var(--text-muted);
-      margin-top: 20px;
-    }
-    .footer-links a {
-      color: var(--primary);
-      text-decoration: none;
-    }
-    .footer-links a:hover {
-      text-decoration: underline;
-    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; }
+    body { background: var(--bg); color: var(--text); min-height: 100vh; }
+    .topbar { background: var(--panel); border-bottom: 1px solid var(--border); padding: 12px 20px; display: flex; align-items: center; justify-content: space-between; }
+    .topbar h1 { font-size: 1.1rem; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+    .topbar a { font-size: 0.85rem; color: var(--primary); text-decoration: none; font-weight: 500; }
+    .layout { display: grid; grid-template-columns: 1fr 360px; min-height: calc(100vh - 53px); }
+    @media (max-width: 860px) { .layout { grid-template-columns: 1fr; } }
+    .preview-pane { padding: 20px; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 12px; }
+    .preview-toolbar { display: flex; align-items: center; gap: 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 999px; padding: 6px 14px; font-size: 0.8rem; color: var(--muted); }
+    .preview-toolbar button { background: none; border: 1px solid var(--border); border-radius: 4px; padding: 2px 8px; cursor: pointer; font-size: 0.8rem; color: var(--text); }
+    .preview-sheet { background: #fff; border: 1px solid var(--border); box-shadow: 0 2px 8px rgba(0,0,0,0.08); width: 100%; max-width: 640px; min-height: 460px; display: flex; align-items: center; justify-content: center; overflow: hidden; border-radius: 4px; transition: transform 0.15s ease; }
+    .preview-sheet.landscape { max-width: 780px; min-height: 360px; }
+    .preview-sheet iframe, .preview-sheet img { width: 100%; height: 100%; min-height: 460px; border: none; object-fit: contain; }
+    .preview-placeholder { text-align: center; padding: 36px 24px; color: var(--muted); font-size: 0.9rem; }
+    .sidebar { background: var(--panel); border-left: 1px solid var(--border); padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; }
+    @media (max-width: 860px) { .sidebar { border-left: none; border-top: 1px solid var(--border); } }
+    .dropzone { border: 2px dashed #bdc1c6; border-radius: 8px; padding: 16px; text-align: center; cursor: pointer; background: #f8f9fa; }
+    .dropzone.dragover { border-color: var(--primary); background: #e8f0fe; }
+    .dropzone p { font-size: 0.875rem; font-weight: 500; }
+    .dropzone span { font-size: 0.75rem; color: var(--muted); }
+    .file-pill { display: flex; align-items: center; justify-content: space-between; background: #e8f0fe; border: 1px solid #d2e3fc; border-radius: 6px; padding: 6px 10px; font-size: 0.82rem; }
+    .field { display: grid; grid-template-columns: 112px 1fr; align-items: center; gap: 8px; font-size: 0.85rem; }
+    .field label { color: var(--text); font-weight: 500; }
+    select, input[type="text"], input[type="number"], input[type="datetime-local"] { width: 100%; padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px; font-size: 0.85rem; background: #fff; }
+    select:disabled, input:disabled { background: #f1f3f4; color: #80868b; cursor: not-allowed; }
+    .more-toggle { background: none; border: none; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 10px 0; text-align: left; font-size: 0.85rem; font-weight: 600; color: var(--text); cursor: pointer; display: flex; justify-content: space-between; }
+    .more-section { display: none; flex-direction: column; gap: 10px; }
+    .more-section.open { display: flex; }
+    .checkbox-row { display: flex; align-items: center; gap: 8px; font-size: 0.85rem; padding-left: 120px; }
+    .notice { padding: 8px 10px; border-radius: 6px; font-size: 0.78rem; background: var(--warn-bg); color: var(--warn-fg); border: 1px solid #fdd663; }
+    .notice.ok { background: var(--ok-bg); color: var(--ok-fg); border-color: #a8dab5; }
+    .notice.err { background: var(--err-bg); color: var(--err-fg); border-color: #f5c2c0; }
+    .btn-primary { background: var(--primary); color: #fff; border: none; border-radius: 6px; padding: 10px 16px; font-size: 0.92rem; font-weight: 600; cursor: pointer; width: 100%; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-primary:disabled { background: #dadce0; color: #5f6368; cursor: not-allowed; }
+    .hint { font-size: 0.76rem; color: var(--muted); text-align: center; }
+    .status-box { border-top: 1px solid var(--border); padding-top: 12px; font-size: 0.82rem; }
   </style>
 </head>
 <body>
-  <div class="container">
-    <header>
-      <h1>
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <polyline points="6 9 6 2 18 2 18 9"></polyline>
-          <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
-          <rect x="6" y="14" width="12" height="8"></rect>
-        </svg>
-        Print Bridge
-      </h1>
-      <p>Direct cloud-to-printer gateway for office documents</p>
-    </header>
+  <header class="topbar">
+    <h1>🖨️ Print Bridge by DTC</h1>
+    <a href="/admin">Staff &amp; Admin Portal</a>
+  </header>
 
-    <div class="card">
-      <div class="form-group">
-        <label for="guestNameInput">Your Name</label>
-        <input type="text" id="guestNameInput" placeholder="Enter your name (for identifying your printout)" required>
+  <main class="layout">
+    <section class="preview-pane">
+      <div class="preview-toolbar">
+        <span id="previewTypeLabel">Source Preview</span>
+        <button type="button" id="zoomOutBtn" title="Zoom out">−</button>
+        <span id="zoomLabel">100%</span>
+        <button type="button" id="zoomInBtn" title="Zoom in">+</button>
+      </div>
+      <div id="previewSheet" class="preview-sheet">
+        <div id="previewPlaceholder" class="preview-placeholder">
+          Select a PDF or image to preview it here.<br>
+          <small>Office previews require safe local conversion and are not sent to external services.</small>
+        </div>
+      </div>
+      <div id="previewDisclaimer" class="hint">
+        Browser preview shows the source document only; final physical layout depends on the office printer driver.
+      </div>
+    </section>
+
+    <aside class="sidebar">
+      <div>
+        <label for="guestNameInput" style="display:block;font-size:0.82rem;font-weight:600;margin-bottom:4px;">Your Name</label>
+        <input type="text" id="guestNameInput" placeholder="Enter your name to identify your printout" required>
       </div>
 
       <div id="dropzone" class="dropzone">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-          <polyline points="17 8 12 3 7 8"></polyline>
-          <line x1="12" y1="3" x2="12" y2="15"></line>
-        </svg>
-        <p>Drop file here or tap to select</p>
-        <span>Supports PDF, Word, Excel, PowerPoint, Images, Text & Webpages</span>
-        <input type="file" id="fileInput" style="display: none;" accept=".pdf,.doc,.docx,.rtf,.xls,.xlsx,.csv,.ppt,.pptx,.jpg,.jpeg,.png,.bmp,.webp,.tif,.tiff,.txt,.html,.htm">
+        <p>Drop file here or click to select</p>
+        <span>PDF, Word, Excel, PowerPoint, Images, Text, HTML</span>
+        <input type="file" id="fileInput" style="display:none;" accept=".pdf,.doc,.docx,.rtf,.xls,.xlsx,.csv,.ppt,.pptx,.jpg,.jpeg,.png,.bmp,.webp,.tif,.tiff,.txt,.html,.htm">
       </div>
 
-      <div id="fileInfo" class="file-pill" style="display: none;">
-        <span id="fileNameDisplay">document.pdf</span>
-        <button id="removeFileBtn" style="background:none; border:none; color:#ef4444; font-size:1.1rem; cursor:pointer;">&times;</button>
+      <div id="fileInfo" class="file-pill" style="display:none;">
+        <span id="fileNameDisplay"></span>
+        <button type="button" id="removeFileBtn" style="background:none;border:none;color:#c5221f;font-size:1.1rem;cursor:pointer;">&times;</button>
       </div>
-    </div>
 
-    <div class="card">
-      <div class="form-group">
-        <label for="printerSelect">Office Printer</label>
-        <select id="printerSelect">
-          <option value="hp-laserjet-m1136">HP LaserJet Professional M1136 MFP (Shared Office Printer)</option>
-          <option value="mock-printer-test">Diagnostic Mock Printer (Local Gateway)</option>
+      <div class="field">
+        <label for="printerSelect">Destination</label>
+        <select id="printerSelect"><option value="">Loading printers...</option></select>
+      </div>
+
+      <div id="printerNotice" class="notice" style="display:none;"></div>
+
+      <div class="field">
+        <label for="pageRangeSelect">Pages</label>
+        <select id="pageRangeSelect">
+          <option value="all">All</option>
+          <option value="custom">Custom</option>
+          <option value="odd">Odd only</option>
+          <option value="even">Even only</option>
+        </select>
+      </div>
+      <div class="field" id="customRangeGroup" style="display:none;">
+        <label for="customRangeInput">Range</label>
+        <input type="text" id="customRangeInput" placeholder="e.g. 1-3, 5">
+      </div>
+
+      <div class="field">
+        <label for="copiesInput">Copies</label>
+        <input type="number" id="copiesInput" min="1" max="50" value="1">
+      </div>
+
+      <div class="field">
+        <label for="orientationSelect">Layout</label>
+        <select id="orientationSelect">
+          <option value="portrait">Portrait</option>
+          <option value="landscape">Landscape</option>
         </select>
       </div>
 
-      <div id="printerNotice" class="alert alert-warning" style="display: block;">
-        <strong>Notice:</strong> HP LaserJet M1136 is a monochrome printer. Duplex printing requires manual paper re-feeding and is not unattended.
+      <div class="field">
+        <label for="colorModeSelect">Color</label>
+        <select id="colorModeSelect">
+          <option value="grayscale">Black and white</option>
+          <option value="color">Color</option>
+        </select>
       </div>
 
-      <div class="grid-2">
-        <div class="form-group">
-          <label for="copiesInput">Copies</label>
-          <input type="number" id="copiesInput" min="1" max="99" value="1">
-        </div>
+      <button type="button" id="moreSettingsToggle" class="more-toggle">
+        <span>More settings</span><span id="moreChevron">▾</span>
+      </button>
 
-        <div class="form-group">
-          <label for="orientationSelect">Orientation</label>
-          <select id="orientationSelect">
-            <option value="portrait">Portrait</option>
-            <option value="landscape">Landscape</option>
-          </select>
-        </div>
-      </div>
-
-      <div class="grid-2">
-        <div class="form-group">
-          <label for="pageRangeSelect">Pages</label>
-          <select id="pageRangeSelect">
-            <option value="all">All Pages</option>
-            <option value="custom">Custom Range</option>
-            <option value="odd">Odd Pages Only</option>
-            <option value="even">Even Pages Only</option>
-          </select>
-        </div>
-
-        <div class="form-group" id="customRangeGroup" style="display: none;">
-          <label for="customRangeInput">Page Range (e.g. 1-5, 8)</label>
-          <input type="text" id="customRangeInput" placeholder="e.g. 1-3, 5">
-        </div>
-      </div>
-
-      <div class="grid-2">
-        <div class="form-group">
-          <label for="paperSizeSelect">Paper Size</label>
+      <div id="moreSettingsSection" class="more-section">
+        <div class="field">
+          <label for="paperSizeSelect">Paper size</label>
           <select id="paperSizeSelect">
             <option value="a4">A4</option>
             <option value="letter">Letter</option>
             <option value="legal">Legal</option>
           </select>
         </div>
-
-        <div class="form-group">
-          <label for="duplexSelect">Duplex / Sides</label>
-          <select id="duplexSelect">
-            <option value="simplex">Single-sided (Unattended)</option>
-            <option value="manual_duplex">Manual Duplex (Requires Attendant)</option>
+        <div class="field">
+          <label for="pagesPerSheetSelect">Pages per sheet</label>
+          <select id="pagesPerSheetSelect">
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="4">4</option>
+            <option value="6">6</option>
+            <option value="9">9</option>
+            <option value="16">16</option>
           </select>
         </div>
-      </div>
-
-      <div class="grid-2">
-        <div class="form-group">
-          <label for="colorModeSelect">Color Mode</label>
-          <select id="colorModeSelect">
-            <option value="grayscale">Grayscale / Black & White</option>
-            <option value="color" disabled>Color (Not supported by HP M1136)</option>
+        <div class="field">
+          <label for="marginsSelect">Margins</label>
+          <select id="marginsSelect">
+            <option value="default">Default</option>
+            <option value="none">None</option>
+            <option value="minimum">Minimum</option>
+            <option value="custom">Custom</option>
           </select>
         </div>
-
-        <div class="form-group">
-          <label for="scalingSelect">Scaling</label>
+        <div class="field">
+          <label for="scalingSelect">Scale</label>
           <select id="scalingSelect">
-            <option value="fit">Fit to Printable Area</option>
-            <option value="actual">Actual Size (100%)</option>
+            <option value="fit">Fit to printable area</option>
+            <option value="actual">Actual size (100%)</option>
           </select>
         </div>
-      </div>
-
-      <button id="submitJobBtn" class="btn" disabled>
-        Print Document
-      </button>
-
-      <div id="statusSection" class="status-box" style="display: none;">
-        <div class="status-indicator">
-          <div id="statusDot" class="dot active"></div>
-          <span id="statusText">Queued for printing...</span>
+        <div class="field">
+          <label for="scalePercentInput">Scale (%)</label>
+          <input type="number" id="scalePercentInput" min="10" max="400" value="100">
         </div>
-        <p id="statusDetails" style="font-size: 0.8125rem; color: var(--text-muted); margin-top: 4px;">Connecting to Windows gateway...</p>
+        <div class="field">
+          <label for="duplexSelect">Two-sided</label>
+          <select id="duplexSelect">
+            <option value="simplex">Single-sided</option>
+            <option value="manual_duplex">Manual duplex</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="prioritySelect">Priority</label>
+          <select id="prioritySelect">
+            <option value="normal">Normal</option>
+            <option value="high">High</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="scheduledAtInput">Schedule</label>
+          <input type="datetime-local" id="scheduledAtInput">
+        </div>
+        <div class="checkbox-row"><input type="checkbox" id="collateCheck" checked><label for="collateCheck">Collate copies</label></div>
+        <div class="checkbox-row"><input type="checkbox" id="headersFootersCheck"><label for="headersFootersCheck">Headers and footers*</label></div>
+        <div class="checkbox-row"><input type="checkbox" id="backgroundGraphicsCheck" checked><label for="backgroundGraphicsCheck">Background graphics*</label></div>
+        <div class="hint" style="text-align:left;">*Saved with job; full physical fidelity requires embedded PDF rasterization on PC4.</div>
       </div>
-    </div>
 
-    <div class="footer-links">
-      <p>Instant cloud printing • No registration or mobile app needed</p>
-      <p style="margin-top: 6px;"><a href="/admin">Staff & Administrator Login</a></p>
-    </div>
-  </div>
+      <button type="button" id="submitJobBtn" class="btn-primary" disabled>Print</button>
+      <div id="disabledReason" class="hint">Enter your name and select a document to enable printing.</div>
+
+      <div id="statusSection" class="status-box" style="display:none;">
+        <strong id="statusText">Queued</strong>
+        <p id="statusDetails" style="color:var(--muted);margin-top:4px;"></p>
+      </div>
+    </aside>
+  </main>
 
   <script src="/app.js"></script>
 </body>
