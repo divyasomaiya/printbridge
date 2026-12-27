@@ -50,6 +50,9 @@ public class AgentWorker
                 ? new[] { "mock-printer-test" }
                 : new[] { "hp-laserjet-m1136", "mock-printer-test" };
 
+            // Report live gateway heartbeat and printer availability (best-effort)
+            await SendHeartbeatAsync(supportedPrinters);
+
             var claimRequest = new
             {
                 agentId = _config.AgentId,
@@ -220,6 +223,33 @@ public class AgentWorker
                 await UpdateStatusAsync(claimedJobId, leaseToken, "failed", ex.Message);
             }
             return false;
+        }
+    }
+
+    private async Task SendHeartbeatAsync(string[] supportedPrinters)
+    {
+        try
+        {
+            var printers = supportedPrinters.Select(id => new
+            {
+                id,
+                isOnline = _config.MockPrinter || _spooler.IsPrinterAvailable(_config.TargetPrinterUncPath)
+            }).ToArray();
+
+            var payload = new
+            {
+                agentId = _config.AgentId,
+                hostname = Environment.MachineName,
+                osVersion = Environment.OSVersion.VersionString,
+                printers
+            };
+
+            var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+            await _httpClient.PostAsync("/api/agent/heartbeat", content);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[HEARTBEAT_WARN] Failed to send gateway heartbeat: {ex.Message}");
         }
     }
 
