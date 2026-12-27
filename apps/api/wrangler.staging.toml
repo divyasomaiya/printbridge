@@ -17,7 +17,7 @@ DEFAULT_TENANT_ID = "dtc-staging"
 [[d1_databases]]
 binding = "DB"
 database_name = "print-bridge-d1-staging"
-database_id = "REPLACE_WITH_STAGING_D1_DATABASE_ID"
+database_id = "090f9c11-b624-496f-9107-36e0ba752453"
 
 [[r2_buckets]]
 binding = "STORAGE"

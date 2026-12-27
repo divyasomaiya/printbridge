@@ -1,5 +1,11 @@
 # Changelog — Print Bridge by DTC
 
+## Phase 3 (2026-12-27) — Isolated Cloudflare Staging Deployment
+- Created isolated staging D1 (`print-bridge-d1-staging`, `090f9c11-b624-496f-9107-36e0ba752453`) and R2 (`print-bridge-documents-staging` with 1-day lifecycle rule `delete-temp-documents`).
+- Applied `0001_init.sql` (6 tables) and `0001_staging_seed.sql` (`dtc-staging`, `mock-printer-test`, `queue_paused='true'`, `max_copies_limit='5'`) to staging D1 only.
+- Updated `apps/api/wrangler.staging.toml` with the staging D1 ID and deployed `print-bridge-api-staging` (`https://print-bridge-api-staging.yapxyz19.workers.dev`, Version `1b66d052-5c63-4d0e-8c7e-5d49dd0e044b`).
+- Verified 8/8 staging curl smoke tests (web UI, admin UI, mock-only printer list, unauth 401s, invalid base64 400, paused queue 400, missing admin secret fail-closed 401).
+
 ## Phase 2.1 (2026-12-26) — CI Repair & Staging Safety Gate
 - Regenerated root `package-lock.json` to fix `npm ci` (`EUSAGE`) failure in `.github/workflows/ci-node.yml` on Node.js 22 (kept `npm ci` in CI).
 - Added `isStaging` mode in `apps/api/src/index.ts` so `ENVIRONMENT=staging` exposes **only** `mock-printer-test`, restricts `claimJob()` in D1 mode to `mock-printer-test`, and fails closed when `DB` or `STORAGE` bindings are missing.
