@@ -1,5 +1,13 @@
 # Changelog — Print Bridge by DTC
 
+## Phase 3.1 — Batch 1 (2026-12-27) — Types, Incremental Migration, PBKDF2 & Retention
+- Extended `PrintSettings` (`pagesPerSheet`, `margins`, `customMarginsMm`, `scalePercent`, `headersFooters`, `backgroundGraphics`, `scheduledAt`, `priority`) and added 4-level RBAC types (`UserRole`, `StaffUser`, `GatewayStatus`) in `packages/shared/src/types.ts`.
+- Added retention constants (`PENDING_MAX_RETENTION_MS` 48h, `TERMINAL_DOC_RETENTION_MS` 48m, `HISTORY_AUDIT_RETENTION_MS` 48h) and validation rules in `packages/shared/src/constants.ts`.
+- Added incremental D1 migration `apps/api/migrations/0002_phase3_1_staff_and_retention.sql` (`staff_users`, `gateway_heartbeats`, incremental `print_jobs` columns, `guest_printing_enabled`). Not applied to production or staging yet.
+- Added Web Crypto salted PBKDF2-SHA256 helpers (`hashPasswordPbkdf2`, `verifyPasswordPbkdf2`) and `SUPER_ADMIN_EMAILS` env var to `apps/api/src/index.ts`.
+- Updated `cleanupExpired()` to enforce 48-minute terminal document deletion, 48-hour pending document expiry, and 48-hour history/audit log retention while protecting active jobs (`claimed`/`rendering`/`spooling`) and persistent tables (`staff_users`, `printers`, `system_settings`).
+- Added 3 Phase 3.1 regression tests (Node.js suite now **27 passed, 0 failed**).
+
 ## Phase 3 (2026-12-27) — Isolated Cloudflare Staging Deployment
 - Created isolated staging D1 (`print-bridge-d1-staging`, `090f9c11-b624-496f-9107-36e0ba752453`) and R2 (`print-bridge-documents-staging` with 1-day lifecycle rule `delete-temp-documents`).
 - Applied `0001_init.sql` (6 tables) and `0001_staging_seed.sql` (`dtc-staging`, `mock-printer-test`, `queue_paused='true'`, `max_copies_limit='5'`) to staging D1 only.

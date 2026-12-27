@@ -505,3 +505,96 @@ const TEST_ADMIN_PASSWORD = 'super-secret-admin-pw';
     strict_1.default.equal(rejectPhysical.success, false);
     strict_1.default.match(rejectPhysical.error || '', /not found/i);
 });
+(0, node_test_1.default)('Phase 3.1: advanced print settings validation (pagesPerSheet, scalePercent, margins, priority)', async () => {
+    const api = new index_js_1.PrintBridgeApi({ apiKey: TEST_AGENT_KEY, adminPassword: TEST_ADMIN_PASSWORD });
+    const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]);
+    const badNup = await api.createJob({
+        tenantId: 'dtc-office',
+        userId: 'guest_user',
+        userEmail: 'guest@office.local',
+        guestName: 'Guest',
+        printerId: 'hp-laserjet-m1136',
+        filename: 'nup.pdf',
+        fileBytes: pdfBytes,
+        settings: { ...defaultSettings, pagesPerSheet: 3 }
+    });
+    strict_1.default.equal(badNup.success, false);
+    strict_1.default.match(badNup.error || '', /pages per sheet/i);
+    const badScale = await api.createJob({
+        tenantId: 'dtc-office',
+        userId: 'guest_user',
+        userEmail: 'guest@office.local',
+        guestName: 'Guest',
+        printerId: 'hp-laserjet-m1136',
+        filename: 'scale.pdf',
+        fileBytes: pdfBytes,
+        settings: { ...defaultSettings, scalePercent: 500 }
+    });
+    strict_1.default.equal(badScale.success, false);
+    strict_1.default.match(badScale.error || '', /scale percentage/i);
+    const okAdv = await api.createJob({
+        tenantId: 'dtc-office',
+        userId: 'guest_user',
+        userEmail: 'guest@office.local',
+        guestName: 'Guest',
+        printerId: 'hp-laserjet-m1136',
+        filename: 'ok.pdf',
+        fileBytes: pdfBytes,
+        settings: {
+            ...defaultSettings,
+            pagesPerSheet: 4,
+            margins: 'minimum',
+            scalePercent: 90,
+            headersFooters: true,
+            backgroundGraphics: false,
+            priority: 'high'
+        }
+    });
+    strict_1.default.equal(okAdv.success, true);
+});
+(0, node_test_1.default)('Phase 3.1: PBKDF2-SHA256 salted password hashing verifies correctly and rejects wrong password', async () => {
+    const { hashPasswordPbkdf2, verifyPasswordPbkdf2 } = await Promise.resolve().then(() => __importStar(require('../../apps/api/dist/index.js')));
+    const { hash, salt } = await hashPasswordPbkdf2('TempPass#2026');
+    strict_1.default.ok(hash && salt && hash.length === 64 && salt.length === 32);
+    strict_1.default.equal(await verifyPasswordPbkdf2('TempPass#2026', hash, salt), true);
+    strict_1.default.equal(await verifyPasswordPbkdf2('WrongPass#2026', hash, salt), false);
+});
+(0, node_test_1.default)('Phase 3.1: retention cleanup enforces 48m terminal docs, 48h pending/history, and protects active jobs', async () => {
+    const api = new index_js_1.PrintBridgeApi({ apiKey: TEST_AGENT_KEY, adminPassword: TEST_ADMIN_PASSWORD });
+    const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]);
+    const active = await api.createJob({
+        tenantId: 'dtc-office',
+        userId: 'guest_user',
+        userEmail: 'guest@office.local',
+        guestName: 'Active User',
+        printerId: 'hp-laserjet-m1136',
+        filename: 'active.pdf',
+        fileBytes: pdfBytes,
+        settings: defaultSettings
+    });
+    strict_1.default.ok(active.job);
+    await api.claimJob({ agentId: 'gw-win10', agentVersion: '1.0.0', supportedPrinters: ['hp-laserjet-m1136'] }, TEST_AGENT_KEY);
+    // Backdate active job beyond 48h — MUST NOT be deleted while claimed/active
+    active.job.createdAt = Date.now() - 60 * 3600 * 1000;
+    const doneJob = await api.createJob({
+        tenantId: 'dtc-office',
+        userId: 'guest_user',
+        userEmail: 'guest@office.local',
+        guestName: 'Done User',
+        printerId: 'hp-laserjet-m1136',
+        filename: 'done.pdf',
+        fileBytes: pdfBytes,
+        settings: defaultSettings
+    });
+    strict_1.default.ok(doneJob.job);
+    doneJob.job.status = 'completed';
+    doneJob.job.completedAt = Date.now() - 50 * 60 * 1000; // 50 min ago (>48m)
+    doneJob.job.createdAt = Date.now() - 2 * 3600 * 1000; // 2h ago (<48h history)
+    const res = await api.cleanupExpired();
+    strict_1.default.equal(res.deletedDocumentsCount, 1); // done.pdf deleted after 48m
+    strict_1.default.equal(res.cleanedJobsCount, 0); // history retained until 48h; active untouched
+    strict_1.default.ok(await api.getJob(active.job.id));
+    strict_1.default.ok(await api.getJob(doneJob.job.id));
+    strict_1.default.equal(api.getFileBytes(doneJob.job.r2StorageKey), undefined);
+    strict_1.default.ok(api.getFileBytes(active.job.r2StorageKey));
+});

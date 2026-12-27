@@ -6,13 +6,20 @@ import {
   ClaimJobResponse,
   UpdateJobStatusRequest,
   JobStatus,
+  UserRole,
+  StaffUser,
+  GatewayStatus,
+  JobPriority,
   HP_LASERJET_M1136_CAPABILITY,
   MOCK_PRINTER_CAPABILITY,
   validatePrintSettings,
   validateUploadedFile,
   sanitizeFilename,
   MAX_FILE_SIZE_BYTES,
-  LEASE_DURATION_SECONDS
+  LEASE_DURATION_SECONDS,
+  PENDING_MAX_RETENTION_MS,
+  TERMINAL_DOC_RETENTION_MS,
+  HISTORY_AUDIT_RETENTION_MS
 } from '@print-bridge/shared';
 
 export interface Env {
@@ -25,6 +32,7 @@ export interface Env {
   ADMIN_PASSWORD?: string; // Private admin password for /admin
   CF_ACCESS_AUD?: string;
   CF_ACCESS_TEAM_DOMAIN?: string;
+  SUPER_ADMIN_EMAILS?: string; // Comma-separated explicit allowlist for Super Admin Access emails
   TURNSTILE_SECRET_KEY?: string; // Optional Cloudflare Turnstile secret for guest upload abuse protection
   DEFAULT_TENANT_ID?: string;
 }
@@ -33,7 +41,9 @@ export interface AuthContext {
   userId: string;
   userEmail: string;
   tenantId: string;
+  role?: UserRole;
   isAdmin?: boolean;
+  mustChangePassword?: boolean;
 }
 
 /**
@@ -100,6 +110,41 @@ function toPublicJobResponse(job: PrintJob): Omit<PrintJob, 'r2StorageKey'> {
 async function verifyHmacSha256(secret: string, data: string, signatureBase64Url: string): Promise<boolean> {
   const expectedSig = await signHmacSha256(secret, data);
   return timingSafeEqual(expectedSig, signatureBase64Url);
+}
+
+/**
+ * Salted PBKDF2-SHA256 password hashing via Web Crypto API (Cloudflare Workers native).
+ */
+export async function hashPasswordPbkdf2(password: string, saltHex?: string): Promise<{ hash: string; salt: string }> {
+  const saltBytes = saltHex
+    ? Uint8Array.from(saltHex.match(/.{1,2}/g) || [], b => parseInt(b, 16))
+    : crypto.getRandomValues(new Uint8Array(16));
+  const saltOut = Array.from(saltBytes).map(b => b.toString(16).padStart(2, '0')).join('');
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const derived = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: saltBytes,
+      iterations: 100000,
+      hash: 'SHA-256'
+    },
+    keyMaterial,
+    256
+  );
+  const hashHex = Array.from(new Uint8Array(derived)).map(b => b.toString(16).padStart(2, '0')).join('');
+  return { hash: hashHex, salt: saltOut };
+}
+
+export async function verifyPasswordPbkdf2(password: string, expectedHash: string, saltHex: string): Promise<boolean> {
+  if (!password || !expectedHash || !saltHex) return false;
+  const { hash } = await hashPasswordPbkdf2(password, saltHex);
+  return timingSafeEqual(hash, expectedHash);
 }
 
 const ALLOWED_STATUS_TRANSITIONS: Record<JobStatus, JobStatus[]> = {
@@ -919,40 +964,87 @@ export class PrintBridgeApi {
     return { success: true };
   }
 
-  async cleanupExpired(maxAgeMs = 24 * 3600 * 1000): Promise<{ cleanedJobsCount: number }> {
-    const cutoff = Date.now() - maxAgeMs;
-    let count = 0;
+  async cleanupExpired(maxAgeMs = PENDING_MAX_RETENTION_MS): Promise<{ cleanedJobsCount: number; deletedDocumentsCount: number }> {
+    const now = Date.now();
+    const pendingCutoff = now - maxAgeMs;
+    const terminalDocCutoff = now - TERMINAL_DOC_RETENTION_MS;
+    const historyCutoff = now - HISTORY_AUDIT_RETENTION_MS;
+    let cleanedJobsCount = 0;
+    let deletedDocumentsCount = 0;
 
     if (this.db) {
-      const expiredJobs = await this.db.prepare(`
+      // 1. Delete R2 documents for completed/failed/cancelled jobs after 48 minutes (keep history row until 48h)
+      const terminalDocs = await this.db.prepare(`
         SELECT id, r2_storage_key FROM print_jobs
-        WHERE created_at < ? OR status IN ('completed', 'failed', 'cancelled')
-      `).bind(cutoff).all();
+        WHERE status IN ('completed', 'failed', 'cancelled')
+          AND COALESCE(completed_at, updated_at, created_at) < ?
+      `).bind(terminalDocCutoff).all();
+
+      for (const row of terminalDocs.results ?? []) {
+        if (this.r2 && row.r2_storage_key) {
+          try {
+            await this.r2.delete(row.r2_storage_key);
+            deletedDocumentsCount++;
+          } catch (e) {
+            console.error('R2 terminal doc cleanup error:', e);
+          }
+        }
+      }
+
+      // 2. Delete expired pending jobs (>48h) and old history (>48h). NEVER delete active (claimed/rendering/spooling) jobs.
+      const expiredJobs = await this.db.prepare(`
+        SELECT id, r2_storage_key, status FROM print_jobs
+        WHERE (status = 'pending' AND created_at < ?)
+           OR (status IN ('completed', 'failed', 'cancelled', 'expired') AND created_at < ?)
+      `).bind(pendingCutoff, historyCutoff).all();
 
       for (const row of expiredJobs.results ?? []) {
         if (this.r2 && row.r2_storage_key) {
           try {
             await this.r2.delete(row.r2_storage_key);
+            deletedDocumentsCount++;
           } catch (e) {
-            console.error('R2 cleanup error:', e);
+            console.error('R2 expired job cleanup error:', e);
           }
         }
         await this.db.prepare('DELETE FROM print_jobs WHERE id = ?').bind(row.id).run();
-        count++;
+        cleanedJobsCount++;
       }
-      return { cleanedJobsCount: count };
+
+      // 3. Delete operational audit logs older than 48 hours (never deletes staff_users, printers, or system_settings)
+      try {
+        await this.db.prepare('DELETE FROM audit_logs WHERE created_at < ?').bind(historyCutoff).run();
+      } catch (e) {
+        console.error('Audit log cleanup error:', e);
+      }
+
+      return { cleanedJobsCount, deletedDocumentsCount };
     }
 
     for (const [id, job] of this.jobs.entries()) {
-      if (job.createdAt < cutoff || job.status === 'completed' || job.status === 'failed') {
-        this.storage.delete(job.r2StorageKey);
+      const isActive = job.status === 'claimed' || job.status === 'rendering' || job.status === 'spooling';
+      if (isActive) continue;
+
+      const isTerminal = job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled' || job.status === 'expired';
+      const terminalRefTime = job.completedAt ?? job.updatedAt ?? job.createdAt;
+
+      if (isTerminal && terminalRefTime < terminalDocCutoff) {
+        if (this.storage.delete(job.r2StorageKey)) {
+          deletedDocumentsCount++;
+        }
+      }
+
+      if ((job.status === 'pending' && job.createdAt < pendingCutoff) || (isTerminal && job.createdAt < historyCutoff)) {
+        if (this.storage.delete(job.r2StorageKey)) {
+          deletedDocumentsCount++;
+        }
         this.leaseHashes.delete(id);
         this.receiptTokens.delete(id);
         this.jobs.delete(id);
-        count++;
+        cleanedJobsCount++;
       }
     }
-    return { cleanedJobsCount: count };
+    return { cleanedJobsCount, deletedDocumentsCount };
   }
 
   getFileBytes(storageKey: string): Uint8Array | undefined {

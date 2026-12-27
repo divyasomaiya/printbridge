@@ -2,7 +2,11 @@ import { PrinterCapability, DocumentFormat, PrintSettings } from './types.js';
 
 export const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50MB
 export const LEASE_DURATION_SECONDS = 120; // 2 minutes lease per claim
-export const JOB_EXPIRATION_HOURS = 24;
+export const JOB_EXPIRATION_HOURS = 48; // Pending documents max retention: 48 hours
+export const PENDING_MAX_RETENTION_MS = 48 * 3600 * 1000;
+export const TERMINAL_DOC_RETENTION_MS = 48 * 60 * 1000; // 48 minutes after completed/failed/cancelled
+export const HISTORY_AUDIT_RETENTION_MS = 48 * 3600 * 1000; // 48 hours for print history and audit logs
+export const ALLOWED_PAGES_PER_SHEET = [1, 2, 4, 6, 9, 16] as const;
 
 /**
  * HP LaserJet Professional M1136 MFP capability profile.
@@ -109,6 +113,22 @@ export function validatePrintSettings(settings: PrintSettings, printer: PrinterC
 
   if (!printer.supportedPaperSizes.includes(settings.paperSize)) {
     return { isValid: false, error: `Paper size '${settings.paperSize.toUpperCase()}' is not supported by printer '${printer.name}'.` };
+  }
+
+  if (settings.pagesPerSheet !== undefined && !ALLOWED_PAGES_PER_SHEET.includes(settings.pagesPerSheet)) {
+    return { isValid: false, error: `Invalid pages per sheet '${settings.pagesPerSheet}'. Allowed values: ${ALLOWED_PAGES_PER_SHEET.join(', ')}.` };
+  }
+
+  if (settings.scalePercent !== undefined && (!Number.isFinite(settings.scalePercent) || settings.scalePercent < 10 || settings.scalePercent > 400)) {
+    return { isValid: false, error: 'Custom scale percentage must be between 10% and 400%.' };
+  }
+
+  if (settings.margins !== undefined && !['default', 'none', 'minimum', 'custom'].includes(settings.margins)) {
+    return { isValid: false, error: `Invalid margins mode '${settings.margins}'.` };
+  }
+
+  if (settings.priority !== undefined && settings.priority !== 'normal' && settings.priority !== 'high') {
+    return { isValid: false, error: `Invalid priority '${settings.priority}'.` };
   }
 
   let warning: string | undefined;
