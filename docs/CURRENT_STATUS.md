@@ -1,8 +1,8 @@
 # Print Bridge by DTC — Current Status
 
-**Last Updated**: 2026-12-27 (Phase 3.1 — Batch 1)
+**Last Updated**: 2026-12-27 (Phase 3.1 — Batch 2)
 **Branch**: `feat/print-bridge-mvp-11127241142862166970`
-**Last Verified Base Commit**: `5800835f7e8aa8c3ea27ff7874e62e94c06de867`
+**Last Verified Base Commit**: `8ee32802d9ef01aa98299a3f0d255729fe8e4959`
 
 ## Environment & Hardware Status
 | Component | Status | Notes |
@@ -13,10 +13,10 @@
 | Staging Worker (`print-bridge-api-staging`) | **Deployed (Restricted)** | `https://print-bridge-api-staging.yapxyz19.workers.dev` (Version `1b66d052-5c63-4d0e-8c7e-5d49dd0e044b`); queue paused; `mock-printer-test` only |
 | Staging D1 (`print-bridge-d1-staging`) | Provisioned | ID `090f9c11-b624-496f-9107-36e0ba752453` (APAC); `0001_init.sql` + `0001_staging_seed.sql` applied; `0002_phase3_1_staff_and_retention.sql` ready (not yet applied) |
 | Staging R2 (`print-bridge-documents-staging`) | Provisioned | Private access only; 1-day lifecycle rule `delete-temp-documents` (update to 2 days for 48h pending retention) |
-| PC4 (Windows 10 22H2 x64, 12 GB RAM) | Authorized Gateway | Owner unavailable until 2026-12-28 ~2 PM IST |
+| PC4 (Windows 10 22H2 x64, 12 GB RAM) | Authorized Gateway | Startup guide prepared in `docs/PC4_SERVICE_SETUP.md`; owner unavailable until 2026-12-28 ~2 PM IST |
 | SILVERTOUCH-PC (Windows 7 SP1, ~5 TB data) | **OFF-LIMITS** | Never install, configure, modify, or run scripts on this host |
 | Physical Printing (HP LaserJet M1136 MFP) | **UNTESTED** | Network reachability verified; physical paper output not yet tested |
 
-## Verified Automated Tests (Phase 3.1)
-- Node.js / TypeScript: **27 passed, 0 failed**
+## Verified Automated Tests (Phase 3.1 Batch 2)
+- Node.js / TypeScript: **30 passed, 0 failed**
 - .NET xUnit (`PrintBridgeAgent.Tests`): **8 passed, 0 failed** (unchanged; no C# edits in this batch)

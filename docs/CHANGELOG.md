@@ -1,5 +1,12 @@
 # Changelog — Print Bridge by DTC
 
+## Phase 3.1 — Batch 2 (2026-12-27) — Staff RBAC, Overnight Queue, Heartbeat & PC4 Service Docs
+- Implemented `createStaffUser()`, `staffLogin()`, `changeStaffPassword()`, `revokeStaffSessions()`, and `listStaffUsers()` in `apps/api/src/index.ts` (PBKDF2-SHA256 100k iterations, `mustChangePassword` enforcement, privilege-escalation guard blocking non-`super_admin` from creating `super_admin`, no exposed hashes/salts).
+- Updated `claimJob()` to enforce `mock-printer-test` in staging, skip future `scheduledAt` jobs, prioritize `high` before `normal`, and never re-claim `rendering`/`spooling` jobs.
+- Added `recordGatewayHeartbeat()`, `getGatewayStatuses()` (online/offline with 5m threshold), `getPrintHistory()`, and formula-safe `exportHistoryCsv()`.
+- Created `docs/PC4_SERVICE_SETUP.md` documenting PC4 Windows Task Scheduler auto-startup, dedicated service account for SMB printer access, bounded retries, and mock testing.
+- Added 3 Batch 2 regression tests (Node.js suite now **30 passed, 0 failed**).
+
 ## Phase 3.1 — Batch 1 (2026-12-27) — Types, Incremental Migration, PBKDF2 & Retention
 - Extended `PrintSettings` (`pagesPerSheet`, `margins`, `customMarginsMm`, `scalePercent`, `headersFooters`, `backgroundGraphics`, `scheduledAt`, `priority`) and added 4-level RBAC types (`UserRole`, `StaffUser`, `GatewayStatus`) in `packages/shared/src/types.ts`.
 - Added retention constants (`PENDING_MAX_RETENTION_MS` 48h, `TERMINAL_DOC_RETENTION_MS` 48m, `HISTORY_AUDIT_RETENTION_MS` 48h) and validation rules in `packages/shared/src/constants.ts`.

@@ -598,3 +598,88 @@ const TEST_ADMIN_PASSWORD = 'super-secret-admin-pw';
     strict_1.default.equal(api.getFileBytes(doneJob.job.r2StorageKey), undefined);
     strict_1.default.ok(api.getFileBytes(active.job.r2StorageKey));
 });
+(0, node_test_1.default)('Phase 3.1 Batch 2: staff provisioning, privilege escalation guard, login, and password change', async () => {
+    const api = new index_js_1.PrintBridgeApi({ apiKey: TEST_AGENT_KEY, adminPassword: TEST_ADMIN_PASSWORD });
+    // Admin cannot create super_admin
+    const esc = await api.createStaffUser({
+        staffId: 'boss01',
+        displayName: 'Boss',
+        email: 'boss@office.local',
+        role: 'super_admin',
+        tempPassword: 'TempPassword#1',
+        actorRole: 'admin'
+    });
+    strict_1.default.equal(esc.success, false);
+    strict_1.default.match(esc.error || '', /Super Admin/i);
+    // Admin creates staff account with temporary password
+    const created = await api.createStaffUser({
+        staffId: 'emp001',
+        displayName: 'Priya Shah',
+        email: 'priya@office.local',
+        role: 'staff',
+        tempPassword: 'TempPassword#1',
+        actorRole: 'admin'
+    });
+    strict_1.default.equal(created.success, true);
+    strict_1.default.equal(created.user?.mustChangePassword, true);
+    strict_1.default.equal(created.user.passwordHash, undefined);
+    strict_1.default.equal(created.user.passwordSalt, undefined);
+    // First login succeeds and flags mustChangePassword
+    const login1 = await api.staffLogin('emp001', 'TempPassword#1');
+    strict_1.default.equal(login1.success, true);
+    strict_1.default.equal(login1.mustChangePassword, true);
+    strict_1.default.ok(login1.token);
+    // Change password clears mustChangePassword
+    const changed = await api.changeStaffPassword('emp001', 'TempPassword#1', 'NewStrongPass#2');
+    strict_1.default.equal(changed.success, true);
+    const login2 = await api.staffLogin('emp001', 'NewStrongPass#2');
+    strict_1.default.equal(login2.success, true);
+    strict_1.default.equal(login2.mustChangePassword, false);
+    const oldLogin = await api.staffLogin('emp001', 'TempPassword#1');
+    strict_1.default.equal(oldLogin.success, false);
+});
+(0, node_test_1.default)('Phase 3.1 Batch 2: overnight queue respects scheduledAt, priority, and never re-claims spooling', async () => {
+    const api = new index_js_1.PrintBridgeApi({ apiKey: TEST_AGENT_KEY, adminPassword: TEST_ADMIN_PASSWORD });
+    const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]);
+    const future = await api.createJob({
+        tenantId: 'dtc-office', userId: 'g1', userEmail: 'g1@office.local', guestName: 'Future',
+        printerId: 'hp-laserjet-m1136', filename: 'future.pdf', fileBytes: pdfBytes,
+        settings: { ...defaultSettings, scheduledAt: Date.now() + 3600 * 1000, priority: 'high' }
+    });
+    const normal = await api.createJob({
+        tenantId: 'dtc-office', userId: 'g2', userEmail: 'g2@office.local', guestName: 'Normal',
+        printerId: 'hp-laserjet-m1136', filename: 'normal.pdf', fileBytes: pdfBytes,
+        settings: { ...defaultSettings, priority: 'normal' }
+    });
+    const high = await api.createJob({
+        tenantId: 'dtc-office', userId: 'g3', userEmail: 'g3@office.local', guestName: 'High',
+        printerId: 'hp-laserjet-m1136', filename: 'high.pdf', fileBytes: pdfBytes,
+        settings: { ...defaultSettings, priority: 'high' }
+    });
+    // High priority ready job is claimed before normal; future scheduled job is skipped
+    const c1 = await api.claimJob({ agentId: 'pc4', agentVersion: '1.0.0', supportedPrinters: ['hp-laserjet-m1136'] }, TEST_AGENT_KEY);
+    strict_1.default.equal(c1.job?.id, high.job?.id);
+    // Move high job to spooling with expired lease — MUST NOT be re-claimed
+    c1.job.status = 'spooling';
+    c1.job.leaseExpiresAt = Date.now() - 1000;
+    const c2 = await api.claimJob({ agentId: 'pc4', agentVersion: '1.0.0', supportedPrinters: ['hp-laserjet-m1136'] }, TEST_AGENT_KEY);
+    strict_1.default.equal(c2.job?.id, normal.job?.id);
+    strict_1.default.notEqual(c2.job?.id, future.job?.id);
+});
+(0, node_test_1.default)('Phase 3.1 Batch 2: gateway heartbeat online/offline and CSV formula-injection escaping', async () => {
+    const api = new index_js_1.PrintBridgeApi({ apiKey: TEST_AGENT_KEY, adminPassword: TEST_ADMIN_PASSWORD });
+    await api.recordGatewayHeartbeat({
+        agentId: 'pc4', hostname: 'PC4', osVersion: 'Windows 10 22H2',
+        printers: [{ id: 'mock-printer-test', isOnline: true }]
+    }, TEST_AGENT_KEY);
+    const g1 = await api.getGatewayStatuses();
+    strict_1.default.equal(g1[0].status, 'online');
+    const csv = api.exportHistoryCsv([{
+            id: 'job_1', tenantId: 'dtc-office', userId: 'u1', userEmail: 'u1@office.local',
+            employeeName: '=CMD|calc', printerId: 'mock-printer-test', printerName: 'Mock',
+            originalFileName: 'test.pdf', fileSizeBytes: 10, fileFormat: 'pdf', mimeType: 'application/pdf',
+            r2StorageKey: 'uploads/x', settings: defaultSettings, status: 'completed',
+            createdAt: Date.now(), updatedAt: Date.now()
+        }]);
+    strict_1.default.match(csv, /"'=CMD\|calc"/);
+});

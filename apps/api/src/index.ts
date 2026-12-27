@@ -164,11 +164,14 @@ export class PrintBridgeApi {
   private leaseHashes: Map<string, string> = new Map();   // jobId -> sha256(leaseToken)
   private storage: Map<string, Uint8Array> = new Map();
   private printers: Map<string, PrinterCapability> = new Map();
+  private staffUsers: Map<string, StaffUser & { passwordHash: string; passwordSalt: string; tokenVersion: number; tenantId: string }> = new Map();
+  private gateways: Map<string, GatewayStatus> = new Map();
   private gatewayApiKey?: string;
   private employeeAuthSecret?: string;
   private adminPassword?: string;
   private cfAccessAud?: string;
   private cfAccessTeamDomain?: string;
+  private superAdminEmails: Set<string> = new Set();
   private defaultTenantId: string = 'dtc-office';
   private db?: any;
   private r2?: any;
@@ -176,6 +179,7 @@ export class PrintBridgeApi {
   private isStaging: boolean = false;
   private queuePaused: boolean = false;
   private maxCopiesLimit: number = 99;
+  private guestPrintingEnabled: boolean = true;
 
   constructor(options?: {
     apiKey?: string;
@@ -183,6 +187,7 @@ export class PrintBridgeApi {
     adminPassword?: string;
     cfAccessAud?: string;
     cfAccessTeamDomain?: string;
+    superAdminEmails?: string;
     tenantId?: string;
     db?: any;
     r2?: any;
@@ -194,6 +199,12 @@ export class PrintBridgeApi {
     if (options?.adminPassword) this.adminPassword = options.adminPassword;
     if (options?.cfAccessAud) this.cfAccessAud = options.cfAccessAud;
     if (options?.cfAccessTeamDomain) this.cfAccessTeamDomain = options.cfAccessTeamDomain;
+    if (options?.superAdminEmails) {
+      for (const e of options.superAdminEmails.split(',')) {
+        const clean = e.trim().toLowerCase();
+        if (clean) this.superAdminEmails.add(clean);
+      }
+    }
     if (options?.tenantId) this.defaultTenantId = options.tenantId;
     if (options?.db) this.db = options.db;
     if (options?.r2) this.r2 = options.r2;
@@ -756,16 +767,19 @@ export class PrintBridgeApi {
     const leaseExpiresAt = now + leaseDuration;
 
     if (this.db) {
-      const printersList = req.supportedPrinters && req.supportedPrinters.length > 0
-        ? req.supportedPrinters
-        : ['hp-laserjet-m1136', 'mock-printer-test'];
+      const printersList = this.isStaging
+        ? ['mock-printer-test']
+        : (req.supportedPrinters && req.supportedPrinters.length > 0
+          ? req.supportedPrinters
+          : ['hp-laserjet-m1136', 'mock-printer-test']);
       const printerPlaceholders = printersList.map(() => '?').join(',');
       const candidate = await this.db.prepare(`
         SELECT id FROM print_jobs
         WHERE (status = 'pending' OR (status = 'claimed' AND lease_expires_at < ?))
+        AND (scheduled_at IS NULL OR scheduled_at <= ?)
         AND printer_id IN (${printerPlaceholders})
-        ORDER BY created_at ASC LIMIT 1
-      `).bind(now, ...printersList).first();
+        ORDER BY CASE WHEN priority = 'high' THEN 0 ELSE 1 END ASC, created_at ASC LIMIT 1
+      `).bind(now, now, ...printersList).first();
 
       if (!candidate) {
         return { job: null };
@@ -801,32 +815,42 @@ export class PrintBridgeApi {
       };
     }
 
-    for (const job of this.jobs.values()) {
-      if (req.supportedPrinters.length > 0 && !req.supportedPrinters.includes(job.printerId)) {
-        continue;
-      }
+    const eligible = Array.from(this.jobs.values())
+      .filter(job => {
+        if (this.isStaging && job.printerId !== 'mock-printer-test') return false;
+        if (!this.isStaging && req.supportedPrinters.length > 0 && !req.supportedPrinters.includes(job.printerId)) return false;
+        const scheduled = job.scheduledAt ?? job.settings?.scheduledAt;
+        if (scheduled && scheduled > now) return false;
+        const isPending = job.status === 'pending';
+        const isExpiredLease = job.status === 'claimed' && !!job.leaseExpiresAt && job.leaseExpiresAt < now;
+        // NEVER re-claim rendering/spooling jobs to prevent duplicate physical printing
+        return isPending || isExpiredLease;
+      })
+      .sort((a, b) => {
+        const pa = (a.priority ?? a.settings?.priority) === 'high' ? 0 : 1;
+        const pb = (b.priority ?? b.settings?.priority) === 'high' ? 0 : 1;
+        if (pa !== pb) return pa - pb;
+        return a.createdAt - b.createdAt;
+      });
 
-      const isPending = job.status === 'pending';
-      const isExpiredLease = job.status === 'claimed' && job.leaseExpiresAt && job.leaseExpiresAt < now;
+    if (eligible.length > 0) {
+      const job = eligible[0];
+      const leaseToken = generateSecureToken('lease');
+      const leaseHash = await sha256Hex(leaseToken);
 
-      if (isPending || isExpiredLease) {
-        const leaseToken = generateSecureToken('lease');
-        const leaseHash = await sha256Hex(leaseToken);
+      job.status = 'claimed';
+      job.claimedByAgentId = req.agentId;
+      job.leaseExpiresAt = leaseExpiresAt;
+      job.updatedAt = now;
+      job.statusMessage = `Job claimed by Windows gateway agent ${req.agentId}`;
 
-        job.status = 'claimed';
-        job.claimedByAgentId = req.agentId;
-        job.leaseExpiresAt = leaseExpiresAt;
-        job.updatedAt = now;
-        job.statusMessage = `Job claimed by Windows gateway agent ${req.agentId}`;
+      this.leaseHashes.set(job.id, leaseHash);
 
-        this.leaseHashes.set(job.id, leaseHash);
-
-        return {
-          job,
-          downloadUrl: `/api/agent/jobs/${job.id}/download?leaseToken=${leaseToken}`,
-          leaseToken
-        };
-      }
+      return {
+        job,
+        downloadUrl: `/api/agent/jobs/${job.id}/download?leaseToken=${leaseToken}`,
+        leaseToken
+      };
     }
 
     return { job: null };
@@ -1045,6 +1069,284 @@ export class PrintBridgeApi {
       }
     }
     return { cleanedJobsCount, deletedDocumentsCount };
+  }
+
+  // ---- Phase 3.1 Batch 2: Staff Management, Gateway Heartbeat & History ----
+
+  private toPublicStaffUser(u: StaffUser & { passwordHash: string; passwordSalt: string; tokenVersion: number; tenantId: string }): StaffUser {
+    const { passwordHash: _h, passwordSalt: _s, tokenVersion: _v, tenantId: _t, ...pub } = u;
+    return pub;
+  }
+
+  async createStaffUser(params: {
+    staffId: string;
+    displayName: string;
+    email: string;
+    role: Exclude<UserRole, 'guest'>;
+    tempPassword: string;
+    maxCopiesLimit?: number;
+    actorRole?: UserRole;
+  }): Promise<{ success: boolean; user?: StaffUser; error?: string }> {
+    const staffId = params.staffId?.trim();
+    if (!staffId || !/^[a-zA-Z0-9._-]+$/.test(staffId)) {
+      return { success: false, error: 'Invalid staff ID. Use alphanumeric characters, dots, underscores, or hyphens.' };
+    }
+    if (!params.tempPassword || params.tempPassword.length < 8) {
+      return { success: false, error: 'Temporary password must be at least 8 characters.' };
+    }
+    // Prevent privilege escalation: only super_admin can create super_admin accounts
+    if (params.role === 'super_admin' && params.actorRole !== 'super_admin') {
+      return { success: false, error: 'Forbidden: Only a Super Admin can create Super Admin accounts.' };
+    }
+    const maxCopies = Math.min(Math.max(Number.isInteger(params.maxCopiesLimit) ? params.maxCopiesLimit! : 50, 1), 99);
+    const { hash, salt } = await hashPasswordPbkdf2(params.tempPassword);
+    const now = Date.now();
+    const id = generateSecureToken('stf');
+
+    const record: StaffUser & { passwordHash: string; passwordSalt: string; tokenVersion: number; tenantId: string } = {
+      id,
+      tenantId: this.defaultTenantId,
+      staffId,
+      displayName: (params.displayName || staffId).trim().slice(0, 120),
+      email: (params.email || `${staffId}@office.local`).trim().toLowerCase(),
+      role: params.role,
+      passwordHash: hash,
+      passwordSalt: salt,
+      mustChangePassword: true,
+      isActive: true,
+      maxCopiesLimit: maxCopies,
+      tokenVersion: 1,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    if (this.db) {
+      await this.db.prepare(`
+        INSERT INTO staff_users (
+          id, tenant_id, staff_id, display_name, email, role,
+          password_hash, password_salt, must_change_password, is_active,
+          max_copies_limit, token_version, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, 1, ?, ?)
+      `).bind(
+        record.id, record.tenantId, record.staffId, record.displayName, record.email,
+        record.role, record.passwordHash, record.passwordSalt, record.maxCopiesLimit, now, now
+      ).run();
+    } else {
+      for (const existing of this.staffUsers.values()) {
+        if (existing.staffId.toLowerCase() === staffId.toLowerCase()) {
+          return { success: false, error: `Staff ID '${staffId}' already exists.` };
+        }
+      }
+      this.staffUsers.set(id, record);
+    }
+
+    return { success: true, user: this.toPublicStaffUser(record) };
+  }
+
+  async staffLogin(staffId: string, password: string): Promise<{ success: boolean; token?: string; mustChangePassword?: boolean; user?: StaffUser; error?: string }> {
+    let record: (StaffUser & { passwordHash: string; passwordSalt: string; tokenVersion: number; tenantId: string }) | undefined;
+    if (this.db) {
+      const row = await this.db.prepare('SELECT * FROM staff_users WHERE staff_id = ?').bind(staffId).first();
+      if (row) {
+        record = {
+          id: row.id,
+          tenantId: row.tenant_id,
+          staffId: row.staff_id,
+          displayName: row.display_name,
+          email: row.email,
+          role: row.role,
+          passwordHash: row.password_hash,
+          passwordSalt: row.password_salt,
+          mustChangePassword: Boolean(row.must_change_password),
+          isActive: Boolean(row.is_active),
+          maxCopiesLimit: row.max_copies_limit,
+          tokenVersion: row.token_version,
+          lastLoginAt: row.last_login_at ?? undefined,
+          lastActiveAt: row.last_active_at ?? undefined,
+          createdAt: row.created_at,
+          updatedAt: row.updated_at
+        };
+      }
+    } else {
+      record = Array.from(this.staffUsers.values()).find(u => u.staffId === staffId);
+    }
+
+    if (!record || !record.isActive) {
+      return { success: false, error: 'Invalid credentials or account deactivated.' };
+    }
+
+    const ok = await verifyPasswordPbkdf2(password, record.passwordHash, record.passwordSalt);
+    if (!ok) {
+      return { success: false, error: 'Invalid credentials.' };
+    }
+
+    const now = Date.now();
+    record.lastLoginAt = now;
+    record.lastActiveAt = now;
+    if (this.db) {
+      await this.db.prepare('UPDATE staff_users SET last_login_at = ?, last_active_at = ?, updated_at = ? WHERE id = ?')
+        .bind(now, now, now, record.id).run();
+    }
+
+    const isAdmin = record.role === 'admin' || record.role === 'super_admin';
+    const token = await this.createSessionToken(record.staffId, record.email, isAdmin);
+    return {
+      success: true,
+      token,
+      mustChangePassword: record.mustChangePassword,
+      user: this.toPublicStaffUser(record)
+    };
+  }
+
+  async changeStaffPassword(staffId: string, currentPassword: string, newPassword: string): Promise<{ success: boolean; error?: string }> {
+    if (!newPassword || newPassword.length < 8) {
+      return { success: false, error: 'New password must be at least 8 characters.' };
+    }
+    const loginCheck = await this.staffLogin(staffId, currentPassword);
+    if (!loginCheck.success || !loginCheck.user) {
+      return { success: false, error: 'Current password is incorrect.' };
+    }
+    const { hash, salt } = await hashPasswordPbkdf2(newPassword);
+    const now = Date.now();
+    if (this.db) {
+      await this.db.prepare(`
+        UPDATE staff_users
+        SET password_hash = ?, password_salt = ?, must_change_password = 0, token_version = token_version + 1, updated_at = ?
+        WHERE staff_id = ?
+      `).bind(hash, salt, now, staffId).run();
+    } else {
+      const rec = Array.from(this.staffUsers.values()).find(u => u.staffId === staffId);
+      if (rec) {
+        rec.passwordHash = hash;
+        rec.passwordSalt = salt;
+        rec.mustChangePassword = false;
+        rec.tokenVersion += 1;
+        rec.updatedAt = now;
+      }
+    }
+    return { success: true };
+  }
+
+  async revokeStaffSessions(id: string): Promise<{ success: boolean; error?: string }> {
+    const now = Date.now();
+    if (this.db) {
+      await this.db.prepare('UPDATE staff_users SET token_version = token_version + 1, updated_at = ? WHERE id = ?')
+        .bind(now, id).run();
+      return { success: true };
+    }
+    const rec = this.staffUsers.get(id);
+    if (!rec) return { success: false, error: 'Staff user not found.' };
+    rec.tokenVersion += 1;
+    rec.updatedAt = now;
+    return { success: true };
+  }
+
+  async listStaffUsers(): Promise<StaffUser[]> {
+    if (this.db) {
+      const rows = await this.db.prepare('SELECT * FROM staff_users WHERE tenant_id = ? ORDER BY created_at DESC').bind(this.defaultTenantId).all();
+      return (rows.results || []).map((row: any) => ({
+        id: row.id,
+        staffId: row.staff_id,
+        displayName: row.display_name,
+        email: row.email,
+        role: row.role,
+        mustChangePassword: Boolean(row.must_change_password),
+        isActive: Boolean(row.is_active),
+        maxCopiesLimit: row.max_copies_limit,
+        lastLoginAt: row.last_login_at ?? undefined,
+        lastActiveAt: row.last_active_at ?? undefined,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at
+      }));
+    }
+    return Array.from(this.staffUsers.values()).map(u => this.toPublicStaffUser(u));
+  }
+
+  async recordGatewayHeartbeat(params: {
+    agentId: string;
+    hostname: string;
+    osVersion: string;
+    printers: Array<{ id: string; name?: string; isOnline: boolean }>;
+  }, agentAuthToken?: string | null): Promise<{ success: boolean }> {
+    this.assertAgentAuthenticated(agentAuthToken);
+    const now = Date.now();
+    const record: GatewayStatus = {
+      agentId: params.agentId,
+      tenantId: this.defaultTenantId,
+      hostname: params.hostname,
+      osVersion: params.osVersion,
+      status: 'online',
+      printers: params.printers || [],
+      lastSeenAt: now,
+      updatedAt: now
+    };
+    if (this.db) {
+      await this.db.prepare(`
+        INSERT INTO gateway_heartbeats (agent_id, tenant_id, hostname, os_version, status, printers_json, last_seen_at, updated_at)
+        VALUES (?, ?, ?, ?, 'online', ?, ?, ?)
+        ON CONFLICT(agent_id) DO UPDATE SET
+          hostname=excluded.hostname, os_version=excluded.os_version,
+          status='online', printers_json=excluded.printers_json,
+          last_seen_at=excluded.last_seen_at, updated_at=excluded.updated_at
+      `).bind(record.agentId, record.tenantId, record.hostname, record.osVersion, JSON.stringify(record.printers), now, now).run();
+    } else {
+      this.gateways.set(record.agentId, record);
+    }
+    return { success: true };
+  }
+
+  async getGatewayStatuses(staleThresholdMs = 5 * 60 * 1000): Promise<GatewayStatus[]> {
+    const now = Date.now();
+    const markStatus = (g: GatewayStatus): GatewayStatus => ({
+      ...g,
+      status: now - g.lastSeenAt <= staleThresholdMs ? 'online' : 'offline'
+    });
+    if (this.db) {
+      const rows = await this.db.prepare('SELECT * FROM gateway_heartbeats WHERE tenant_id = ?').bind(this.defaultTenantId).all();
+      return (rows.results || []).map((row: any) => markStatus({
+        agentId: row.agent_id,
+        tenantId: row.tenant_id,
+        hostname: row.hostname,
+        osVersion: row.os_version,
+        status: 'online',
+        printers: JSON.parse(row.printers_json || '[]'),
+        lastSeenAt: row.last_seen_at,
+        updatedAt: row.updated_at
+      }));
+    }
+    return Array.from(this.gateways.values()).map(markStatus);
+  }
+
+  async getPrintHistory(filters?: { status?: string; role?: string; printerId?: string; query?: string; userId?: string }): Promise<PrintJob[]> {
+    const jobs = await this.getAdminQueue(this.defaultTenantId);
+    const q = filters?.query?.trim().toLowerCase();
+    return jobs.filter(j => {
+      if (filters?.status && j.status !== filters.status) return false;
+      if (filters?.role && (j.userRole || 'guest') !== filters.role) return false;
+      if (filters?.printerId && j.printerId !== filters.printerId) return false;
+      if (filters?.userId && j.userId !== filters.userId) return false;
+      if (q) {
+        const hay = `${j.id} ${j.employeeName || ''} ${j.originalFileName} ${j.printerName} ${j.status}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  exportHistoryCsv(jobs: PrintJob[]): string {
+    // Neutralize CSV formula injection (Excel/Sheets) by prefixing leading =, +, -, @ with '
+    const esc = (v: unknown): string => {
+      let s = String(v ?? '');
+      if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+      return `"${s.replace(/"/g, '""')}"`;
+    };
+    const header = ['job_id', 'user_id', 'user_role', 'display_name', 'filename', 'format', 'size_bytes', 'printer_id', 'copies', 'status', 'created_at', 'completed_at'];
+    const rows = jobs.map(j => [
+      j.id, j.userId, j.userRole || 'guest', j.employeeName || '', j.originalFileName,
+      j.fileFormat, j.fileSizeBytes, j.printerId, j.settings?.copies ?? 1, j.status,
+      new Date(j.createdAt).toISOString(), j.completedAt ? new Date(j.completedAt).toISOString() : ''
+    ].map(esc).join(','));
+    return [header.join(','), ...rows].join('\n');
   }
 
   getFileBytes(storageKey: string): Uint8Array | undefined {
