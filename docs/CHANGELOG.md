@@ -1,5 +1,13 @@
 # Changelog — Print Bridge by DTC
 
+## Real Print Preview (2026-12-27) — Vector-Preserving `pdf-lib` Composer & Custom PDF.js Canvas Preview
+- Removed native browser `<iframe>` PDF viewer and its unrelated toolbar from `apps/web/public/index.html`.
+- Vendored `pdf-lib` (MIT) and `pdfjs-dist` (Apache-2.0) locally in `apps/web/public/vendor/` (zero external CDN or conversion services).
+- Created `apps/web/public/print-composer.js` (vector-preserving `embedPages()`, supports page ranges, odd/even, portrait/landscape, paper size, N-up 1/2/4/6/9/16, margins, fit/actual/custom scale %, SHA-256 hash, source/prepared/physical sheet counts).
+- Upgraded `apps/web/public/app.js` to render the prepared PDF on a custom `<canvas>` with page nav, zoom, and fit-to-width, uploading the **exact same prepared PDF bytes** shown in the preview.
+- Added 7 synthetic PDF acceptance tests in `tests/preview/pdf-composer.test.js` (Node.js suite now **38 passed, 0 failed**).
+- Added `docs/THIRD_PARTY_LICENSES.md`.
+
 ## Phase 3.1 — Batch 4 (2026-12-27) — Complete Admin/Staff Portal & Secure Staging Deployment
 - Upgraded `apps/web/public/admin.html` and `apps/web/public/admin.js` with Admin & Staff login, mandatory first-login password change, Overview & Live Gateway Status, Print Queue, Print History & CSV export, Staff Management (create/temp password/revoke sessions), and Retention Policy summary using XSS-safe `textContent` DOM rendering.
 - Applied incremental migration `0002_phase3_1_staff_and_retention.sql` to **staging D1 only** (`print-bridge-d1-staging`, `090f9c11-b624-496f-9107-36e0ba752453`, now 8 tables).

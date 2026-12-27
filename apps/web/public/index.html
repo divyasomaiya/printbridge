@@ -68,19 +68,26 @@
   <main class="layout">
     <section class="preview-pane">
       <div class="preview-toolbar">
-        <span id="previewTypeLabel">Source Preview</span>
-        <button type="button" id="zoomOutBtn" title="Zoom out">−</button>
+        <span id="previewTypeLabel">Prepared Print Preview</span>
+        <button type="button" id="prevPageBtn" title="Previous page" disabled>&lsaquo;</button>
+        <span id="pageIndicator">0 / 0</span>
+        <button type="button" id="nextPageBtn" title="Next page" disabled>&rsaquo;</button>
+        <button type="button" id="zoomOutBtn" title="Zoom out">&minus;</button>
         <span id="zoomLabel">100%</span>
         <button type="button" id="zoomInBtn" title="Zoom in">+</button>
+        <button type="button" id="fitWidthBtn" title="Fit to width">Fit</button>
       </div>
-      <div id="previewSheet" class="preview-sheet">
+      <div id="previewMeta" class="hint">Source: — | Prepared pages: — | Physical sheets: —</div>
+      <div id="previewSheet" class="preview-sheet" style="overflow:auto;padding:12px;background:#e8eaed;">
+        <canvas id="pdfPreviewCanvas" style="display:none;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,0.16);max-width:none;"></canvas>
+        <img id="imagePreviewEl" alt="Document preview" style="display:none;max-width:100%;max-height:70vh;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,0.16);">
         <div id="previewPlaceholder" class="preview-placeholder">
-          Select a PDF or image to preview it here.<br>
-          <small>Office previews require safe local conversion and are not sent to external services.</small>
+          Select a PDF or image to preview the prepared print output here.<br>
+          <small>All PDF preparation runs locally in your browser using vendored pdf-lib &amp; PDF.js. No external conversion services.</small>
         </div>
       </div>
       <div id="previewDisclaimer" class="hint">
-        Browser preview shows the source document only; final physical layout depends on the office printer driver.
+        The prepared PDF shown above is the exact file uploaded for printing (single source of truth).
       </div>
     </section>
 
@@ -221,6 +228,8 @@
     </aside>
   </main>
 
-  <script src="/app.js"></script>
+  <script src="/vendor/pdf-lib.min.js"></script>
+  <script src="/print-composer.js"></script>
+  <script type="module" src="/app.js"></script>
 </body>
 </html>

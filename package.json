@@ -16,5 +16,9 @@
   "devDependencies": {
     "@types/node": "^26.6.6",
     "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "pdf-lib": "1.17.1",
+    "pdfjs-dist": "6.5.438"
   }
 }

@@ -17,7 +17,7 @@
 | SILVERTOUCH-PC (Windows 7 SP1, ~5 TB data) | **OFF-LIMITS** | Never install, configure, modify, or run scripts on this host |
 | Physical Printing (HP LaserJet M1136 MFP) | **UNTESTED** | Network reachability verified; physical paper output not yet tested |
 
-## Verified Automated Tests (Phase 3.1 Batch 4)
-- Node.js / TypeScript: **31 passed, 0 failed**
+## Verified Automated Tests (Real Print Preview)
+- Node.js / TypeScript: **38 passed, 0 failed** (includes 7 new `pdf-lib` PrintComposer acceptance tests)
 - .NET xUnit (`PrintBridgeAgent.Tests`): **8 passed, 0 failed**
-- Live staging smoke tests: **10 passed, 0 failed**
+- Live staging smoke tests (prior deploy `307950b8`): **10 passed, 0 failed** (real preview update is committed locally & ready to redeploy to staging when approved)
