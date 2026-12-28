@@ -1,5 +1,11 @@
 # Changelog — Print Bridge by DTC
 
+## Windows Setup Wizard & DPAPI Storage (2026-12-28)
+- Added `apps/windows-agent/PrintBridgeAgent/SecureConfigStore.cs` with `System.Security.Cryptography.ProtectedData` (`8.0.0`) for **Windows DPAPI** encrypted `GATEWAY_API_KEY` storage at `%LOCALAPPDATA%\PrintBridge\agent.key.dat`.
+- Updated `apps/windows-agent/PrintBridgeAgent/Program.cs` with guided `--setup` first-time wizard, `--settings` key rotation, automatic loading of saved DPAPI config (zero CMD env vars needed after one-time setup), live connection testing via `/api/agent/heartbeat`, and bounded exponential backoff reconnection (`5s → 60s`).
+- Added unit test `SecureConfigStore_SaveLoadAndRotateKey` in `AgentTests.cs`.
+- Created `docs/WINDOWS_SETUP_WIZARD.md`.
+
 ## Real Print Preview (2026-12-27) — Vector-Preserving `pdf-lib` Composer & Custom PDF.js Canvas Preview
 - Removed native browser `<iframe>` PDF viewer and its unrelated toolbar from `apps/web/public/index.html`.
 - Vendored `pdf-lib` (MIT) and `pdfjs-dist` (Apache-2.0) locally in `apps/web/public/vendor/` (zero external CDN or conversion services).

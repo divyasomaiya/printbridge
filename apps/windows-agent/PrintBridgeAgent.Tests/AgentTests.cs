@@ -233,6 +233,51 @@ public class AgentTests
             Directory.Delete(tempRoot, true);
         }
     }
+
+    [Fact]
+    public async Task SecureConfigStore_SaveLoadAndRotateKey()
+    {
+        var tempConfigDir = Path.Combine(Path.GetTempPath(), "pb_cfg_test_" + Guid.NewGuid());
+        try
+        {
+            var store = new SecureConfigStore(tempConfigDir);
+            Assert.False(store.HasSavedConfig);
+
+            var settings = new SavedAgentSettings(
+                ApiBaseUrl: "https://print-bridge-api-staging.yapxyz19.workers.dev",
+                AgentId: "gw-pc4-test",
+                TargetPrinterUncPath: "MockPrinter",
+                MockPrinter: true,
+                DryRun: true,
+                PollIntervalSeconds: 5,
+                AutoStart: true
+            );
+
+            store.Save(settings, "initial-key-123");
+            Assert.True(store.HasSavedConfig);
+
+            var (loaded, loadedKey) = store.Load();
+            Assert.NotNull(loaded);
+            Assert.Equal("gw-pc4-test", loaded!.AgentId);
+            Assert.True(loaded.MockPrinter);
+            Assert.Equal("initial-key-123", loadedKey);
+
+            store.RotateKey("rotated-key-456");
+            var (_, rotatedKey) = store.Load();
+            Assert.Equal("rotated-key-456", rotatedKey);
+
+            var (ok, msg) = await SecureConfigStore.TestConnectionAsync("not-a-url", "rotated-key-456", "gw-pc4-test", true);
+            Assert.False(ok);
+            Assert.Contains("valid https://", msg);
+        }
+        finally
+        {
+            if (Directory.Exists(tempConfigDir))
+            {
+                Directory.Delete(tempConfigDir, true);
+            }
+        }
+    }
 }
 
 public class MockHttpMessageHandler : HttpMessageHandler
