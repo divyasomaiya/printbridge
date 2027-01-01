@@ -18,7 +18,7 @@ PrivilegesRequired=admin
 MinVersion=10.0
 
 [Files]
-Source: "..\dist\PrintBridgeAgent.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\dist-tray\PrintBridgeTray.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

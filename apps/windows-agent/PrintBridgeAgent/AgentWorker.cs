@@ -185,14 +185,31 @@ public class AgentWorker
                     return spoolRes.Success;
                 }
 
-                // Driver printing path (WindowsDriverPrinter on Windows OS)
+                // Transition to 'spooling' before driver/PDFium handoff so ambiguous outcomes never retry & double-print
+                await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "spooling", "Submitting prepared document to Windows print pipeline.");
+
+                if (!_config.MockPrinter && format.Equals("pdf", StringComparison.OrdinalIgnoreCase))
+                {
+                    var pdfium = new Rendering.PdfiumDocumentPrinter();
+                    var pdfRes = pdfium.PrintDocumentViaDriver(targetPrinter, $"PrintBridge_{claimedJobId}_{filename}", safeTargetFile, format, settings);
+                    if (pdfRes.Success)
+                    {
+                        Console.WriteLine($"[PDFIUM_ACCEPTED] {pdfRes.Message}");
+                        await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "completed", pdfRes.Message);
+                        return true;
+                    }
+                    Console.WriteLine($"[PDFIUM_REJECTED] {pdfRes.Message}");
+                    await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "failed", pdfRes.Message);
+                    return false;
+                }
+
+                // Driver printing path (MockSpooler in mock mode, WindowsDriverPrinter for non-PDF formats)
                 if (_driverPrinter != null)
                 {
                     var driverRes = _driverPrinter.PrintDocumentViaDriver(targetPrinter, $"PrintBridge_{claimedJobId}_{filename}", safeTargetFile, format, settings);
                     if (driverRes.Success)
                     {
                         Console.WriteLine($"[DRIVER_ACCEPTED] {driverRes.Message}");
-                        // Accurately mark spooler handoff: driver has accepted the payload
                         await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "completed", driverRes.Message);
                         return true;
                     }

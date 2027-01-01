@@ -55,6 +55,7 @@ public class SecureConfigStore
             throw new ArgumentException("Gateway API Key is required.", nameof(apiKey));
 
         Directory.CreateDirectory(_configDir);
+        ApplyAdminOnlyAcl(_configDir);
 
         var json = JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true });
         File.WriteAllText(_settingsPath, json, Encoding.UTF8);
@@ -62,6 +63,27 @@ public class SecureConfigStore
         byte[] plainBytes = Encoding.UTF8.GetBytes(apiKey.Trim());
         byte[] storedBytes = ProtectBytes(plainBytes);
         File.WriteAllBytes(_keyPath, storedBytes);
+    }
+
+    private void ApplyAdminOnlyAcl(string dirPath)
+    {
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows) || !_useLocalMachine) return;
+        try
+        {
+            var dirInfo = new DirectoryInfo(dirPath);
+            var security = new System.Security.AccessControl.DirectorySecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            var adminSid = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid, null);
+            var systemSid = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid, null);
+            var inherit = System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit;
+            security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(adminSid, System.Security.AccessControl.FileSystemRights.FullControl, inherit, System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
+            security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(systemSid, System.Security.AccessControl.FileSystemRights.FullControl, inherit, System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
+            dirInfo.SetAccessControl(security);
+        }
+        catch
+        {
+            // Best-effort if running without SeSecurityPrivilege in non-elevated test context
+        }
     }
 
     public (SavedAgentSettings? Settings, string? ApiKey) Load()

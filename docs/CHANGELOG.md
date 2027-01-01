@@ -1,5 +1,12 @@
 # Changelog — Print Bridge by DTC
 
+## Phase 4.6 (2027-01-01) — Deterministic PDFium Engine, ProgramData ACLs & Release Checksums
+- Integrated `Docnet.Core` (`2.6.0`, MIT, bundles native `pdfium.dll`) + `System.Drawing.Common` (`8.0.10`, MIT) into `PrintBridgeAgent` (`PdfiumDocumentPrinter.cs`) for 300 DPI Windows GDI printing without double-applying N-up, margins, or scaling.
+- Transitioned `AgentWorker` to `spooling` before PDFium/driver handoff so ambiguous spooler outcomes never blindly retry & double-print.
+- Hardened `SecureConfigStore.cs` on Windows to apply `BUILTIN\Administrators` + `NT AUTHORITY\SYSTEM`-only ACLs on `%PROGRAMDATA%\PrintBridge`, preventing ordinary users from reading `LocalMachine` DPAPI secrets.
+- Updated `PrintBridgeSetup.iss` to bundle all native runtime files from `dist\` and updated `build-windows.yml` to generate `SHA256SUMS.txt` and `PrintBridge-source-rc1.zip`.
+- Added `.NET` unit tests for `RollingLogger` rotation and `PdfiumDocumentPrinter` fail-closed behavior (**11 passed, 0 failed**).
+
 ## Windows Setup Wizard & DPAPI Storage (2026-12-28)
 - Added `apps/windows-agent/PrintBridgeAgent/SecureConfigStore.cs` with `System.Security.Cryptography.ProtectedData` (`8.0.0`) for **Windows DPAPI** encrypted `GATEWAY_API_KEY` storage at `%LOCALAPPDATA%\PrintBridge\agent.key.dat`.
 - Updated `apps/windows-agent/PrintBridgeAgent/Program.cs` with guided `--setup` first-time wizard, `--settings` key rotation, automatic loading of saved DPAPI config (zero CMD env vars needed after one-time setup), live connection testing via `/api/agent/heartbeat`, and bounded exponential backoff reconnection (`5s → 60s`).

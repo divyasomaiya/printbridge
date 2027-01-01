@@ -278,6 +278,37 @@ public class AgentTests
             }
         }
     }
+
+    [Fact]
+    public void RollingLogger_RotatesBoundedFiles()
+    {
+        var tempLogDir = Path.Combine(Path.GetTempPath(), "pb_log_test_" + Guid.NewGuid());
+        try
+        {
+            var logger = new PrintBridgeAgent.Diagnostics.RollingLogger(tempLogDir, maxBytes: 1024, maxFiles: 2);
+            for (int i = 0; i < 40; i++)
+            {
+                logger.Info($"Diagnostic log entry {i}: safe operational event without secrets.");
+            }
+            Assert.True(File.Exists(logger.LogPath));
+            Assert.True(File.Exists($"{logger.LogPath}.1"));
+            Assert.False(File.Exists($"{logger.LogPath}.3"));
+        }
+        finally
+        {
+            if (Directory.Exists(tempLogDir)) Directory.Delete(tempLogDir, true);
+        }
+    }
+
+    [Fact]
+    public void PdfiumDocumentPrinter_FailsClosedOnNonWindowsOrNonPdf()
+    {
+        var printer = new PrintBridgeAgent.Rendering.PdfiumDocumentPrinter();
+        var settings = new PrintSettings(1, "portrait", "a4", "all", null, "simplex", "grayscale", "fit", true, null, null);
+        var res = printer.PrintDocumentViaDriver("MockPrinter", "doc1", "nonexistent.txt", "txt", settings);
+        Assert.False(res.Success);
+        Assert.False(res.PhysicalPrintConfirmed);
+    }
 }
 
 public class MockHttpMessageHandler : HttpMessageHandler

@@ -59,6 +59,12 @@ jobs:
           choco install innosetup -y --no-progress
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" apps/windows-agent/installer/PrintBridgeSetup.iss
 
+      - name: Generate Release Checksums and Source ZIP
+        run: |
+          Get-FileHash apps/windows-agent/dist/PrintBridgeAgent.exe, apps/windows-agent/PrintBridge-win-x64-portable.zip, apps/windows-agent/dist-installer/PrintBridgeSetup-win-x64.exe -Algorithm SHA256 |
+            Format-Table -AutoSize | Out-String -Width 4096 | Set-Content apps/windows-agent/SHA256SUMS.txt
+          git archive --format=zip --output=apps/windows-agent/PrintBridge-source-rc1.zip HEAD
+
       - name: Upload Windows Agent standalone artifact
         uses: actions/upload-artifact@v4
         with:
@@ -76,3 +82,11 @@ jobs:
         with:
           name: PrintBridgeSetup-win-x64
           path: apps/windows-agent/dist-installer/PrintBridgeSetup-win-x64.exe
+
+      - name: Upload Checksums & Source ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrintBridge-release-meta
+          path: |
+            apps/windows-agent/SHA256SUMS.txt
+            apps/windows-agent/PrintBridge-source-rc1.zip
