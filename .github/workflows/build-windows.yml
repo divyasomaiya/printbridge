@@ -162,7 +162,7 @@ jobs:
           $user = "pb_std_user"
           $passPlain = "StdUser!Ci#2027"
           $pass = ConvertTo-SecureString $passPlain -AsPlainText -Force
-          New-LocalUser -Name $user -Password $pass -NoPasswordExpires | Out-Null
+          New-LocalUser -Name $user -Password $pass -PasswordNeverExpires | Out-Null
           Add-LocalGroupMember -Group "Users" -Member $user
           $cred = New-Object System.Management.Automation.PSCredential($user, $pass)
 
