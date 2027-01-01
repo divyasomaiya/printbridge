@@ -1070,14 +1070,14 @@ test('Phase 4.7 P5: cleanupExpired handles R2 delete failure safely without dele
       bind: (...args: any[]) => ({
         async first() { return null; },
         async all() {
-          if (sql.includes('r2_storage_key IS NOT NULL')) {
+          if (sql.includes('document_deleted_at IS NULL')) {
             return { results: rows };
           }
           return { results: [] };
         },
         async run() {
-          if (sql.includes('SET r2_storage_key = NULL')) {
-            clearedKeysInD1.push(args[0]);
+          if (sql.includes('SET document_deleted_at = ?')) {
+            clearedKeysInD1.push(args[1]);
           }
           return { meta: { changes: 1 } };
         }
@@ -1256,6 +1256,97 @@ test('Phase 4.7.1: production keeps guest printing disabled even if D1 guest_pri
     })
   }), prodEnv);
   assert.equal(guestRes.status, 403);
+});
+
+test('Phase 4.7.2: real SQLite D1 schema executes 0001_init + 0001_staging_seed + 0002 migrations with retention, cancel, and reconcile', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+
+  const sqlite = new DatabaseSync(':memory:');
+  const migDir = path.resolve(process.cwd(), 'apps/api/migrations');
+  sqlite.exec(fs.readFileSync(path.join(migDir, '0001_init.sql'), 'utf8'));
+  sqlite.exec(fs.readFileSync(path.join(migDir, '0001_staging_seed.sql'), 'utf8'));
+  sqlite.exec(fs.readFileSync(path.join(migDir, '0002_phase3_1_staff_and_retention.sql'), 'utf8'));
+
+  // Minimal D1 adapter over real SQLite
+  const wrapStmt = (sql: string, bound: any[]) => ({
+    bind: (...args: any[]) => wrapStmt(sql, args),
+    async first() {
+      return sqlite.prepare(sql).get(...bound) ?? null;
+    },
+    async all() {
+      return { results: sqlite.prepare(sql).all(...bound) };
+    },
+    async run() {
+      const info = sqlite.prepare(sql).run(...bound);
+      return { meta: { changes: Number(info.changes ?? 0) } };
+    }
+  });
+  const realD1: any = { prepare: (sql: string) => wrapStmt(sql, []) };
+
+  // Unpause staging queue in our isolated in-memory SQLite only
+  sqlite.prepare("UPDATE system_settings SET value = 'false' WHERE key = 'queue_paused'").run();
+
+  const r2Store = new Map<string, Uint8Array>();
+  let failR2Delete = false;
+  const mockR2: any = {
+    async put(k: string, v: Uint8Array) { r2Store.set(k, v); },
+    async get(k: string) { const v = r2Store.get(k); return v ? { arrayBuffer: async () => v.buffer } : null; },
+    async delete(k: string) {
+      if (failR2Delete) throw new Error('Simulated R2 outage');
+      r2Store.delete(k);
+    }
+  };
+
+  const api = new PrintBridgeApi({
+    apiKey: TEST_AGENT_KEY,
+    adminPassword: TEST_ADMIN_PASSWORD,
+    tenantId: 'dtc-staging',
+    db: realD1,
+    r2: mockR2,
+    isStaging: true
+  });
+
+  const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]);
+
+  // 1. Create + claim + spooling + reconcile -> writes audit_logs against real 0001_init schema
+  const j1 = (await api.createJob({
+    tenantId: 'dtc-staging', userId: 'u1', userEmail: 'u1@dtc.local', guestName: 'RealSQL',
+    printerId: 'mock-printer-test', filename: 'sq1.pdf', fileBytes: pdfBytes, settings: defaultSettings
+  })).job!;
+  const claim1 = await api.claimJob({ agentId: 'pc4', agentVersion: '1.0.0', supportedPrinters: ['mock-printer-test'] }, TEST_AGENT_KEY);
+  const sp1 = await api.updateJobStatus({ jobId: j1.id, agentId: 'pc4', leaseToken: claim1.leaseToken!, status: 'spooling' }, TEST_AGENT_KEY);
+  assert.equal(sp1.authorized, true);
+  const rec1 = await api.reconcileJobOutcome({ jobId: j1.id, agentId: 'pc4', leaseToken: claim1.leaseToken!, outcome: 'completed' }, TEST_AGENT_KEY);
+  assert.equal(rec1.reconciled, true);
+  const audCount1: any = sqlite.prepare("SELECT COUNT(*) as c FROM audit_logs WHERE job_id = ?").get(j1.id);
+  assert.equal(audCount1.c, 1);
+
+  // 2. Cancel pending job in real SQLite -> retains R2 doc for 48m and writes audit_logs
+  const j2 = (await api.createJob({
+    tenantId: 'dtc-staging', userId: 'u2', userEmail: 'u2@dtc.local', guestName: 'RealCancel',
+    printerId: 'mock-printer-test', filename: 'sq2.pdf', fileBytes: pdfBytes, settings: defaultSettings
+  })).job!;
+  const canRes = await api.cancelJob(j2.id);
+  assert.equal(canRes.success, true);
+  assert.ok(r2Store.has(j2.r2StorageKey));
+
+  // 3. Failed R2 delete leaves document_deleted_at NULL (no NOT NULL constraint error on r2_storage_key!)
+  const old50m = Date.now() - 50 * 60 * 1000;
+  sqlite.prepare("UPDATE print_jobs SET completed_at = ? WHERE id = ?").run(old50m, j1.id);
+  failR2Delete = true;
+  await api.cleanupExpired();
+  const rowAfterFail: any = sqlite.prepare("SELECT document_deleted_at FROM print_jobs WHERE id = ?").get(j1.id);
+  assert.equal(rowAfterFail.document_deleted_at, null);
+  assert.ok(r2Store.has(j1.r2StorageKey));
+
+  // 4. Retry succeeds -> sets document_deleted_at, deletes R2 object, preserves history row until 48h
+  failR2Delete = false;
+  await api.cleanupExpired();
+  const rowAfterOk: any = sqlite.prepare("SELECT document_deleted_at FROM print_jobs WHERE id = ?").get(j1.id);
+  assert.ok(rowAfterOk.document_deleted_at > 0);
+  assert.equal(r2Store.has(j1.r2StorageKey), false);
 });
 
 

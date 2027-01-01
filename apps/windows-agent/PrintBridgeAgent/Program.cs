@@ -282,13 +282,13 @@ public static class Program
             byte[] pdfBytes = System.Text.Encoding.ASCII.GetBytes(sb.ToString());
 
             var metrics = Rendering.PdfiumDocumentPrinter.RenderOffscreenForVerification(pdfBytes, 600);
-            if (metrics.PageCount != 1 || metrics.FirstPageWidthPx <= 0 || metrics.FirstPageHeightPx <= metrics.FirstPageWidthPx || metrics.NonWhitePixels < 500)
+            if (metrics.PageCount != 1 || metrics.FirstPageWidthPx <= 0 || metrics.FirstPageHeightPx <= metrics.FirstPageWidthPx || metrics.NonWhitePixels < 500 || metrics.WhitePixels < 500)
             {
-                Console.Error.WriteLine($"[SELF_TEST_FAIL] Unexpected render metrics: pages={metrics.PageCount}, size={metrics.FirstPageWidthPx}x{metrics.FirstPageHeightPx}, nonWhite={metrics.NonWhitePixels}");
+                Console.Error.WriteLine($"[SELF_TEST_FAIL] Unexpected render metrics: pages={metrics.PageCount}, size={metrics.FirstPageWidthPx}x{metrics.FirstPageHeightPx}, nonWhite={metrics.NonWhitePixels}, white={metrics.WhitePixels}");
                 return 1;
             }
 
-            Console.WriteLine($"[SELF_TEST_PASS] PDFium rendered {metrics.PageCount} page ({metrics.FirstPageWidthPx}x{metrics.FirstPageHeightPx} px, {metrics.NonWhitePixels} non-white pixels) without printer submission.");
+            Console.WriteLine($"[SELF_TEST_PASS] PDFium rendered {metrics.PageCount} page ({metrics.FirstPageWidthPx}x{metrics.FirstPageHeightPx} px, {metrics.NonWhitePixels} content pixels, {metrics.WhitePixels} white background pixels) without printer submission.");
             return 0;
         }
         catch (Exception ex)

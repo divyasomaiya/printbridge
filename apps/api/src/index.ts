@@ -233,9 +233,9 @@ export class PrintBridgeApi {
   async getQueueSettings(): Promise<{ queuePaused: boolean; maxCopiesLimit: number; guestPrintingEnabled: boolean }> {
     if (this.db) {
       try {
-        const pausedRow = await this.db.prepare('SELECT value FROM system_settings WHERE key = "queue_paused"').first();
-        const copiesRow = await this.db.prepare('SELECT value FROM system_settings WHERE key = "max_copies_limit"').first();
-        const guestRow = await this.db.prepare('SELECT value FROM system_settings WHERE key = "guest_printing_enabled"').first();
+        const pausedRow = await this.db.prepare("SELECT value FROM system_settings WHERE key = 'queue_paused'").first();
+        const copiesRow = await this.db.prepare("SELECT value FROM system_settings WHERE key = 'max_copies_limit'").first();
+        const guestRow = await this.db.prepare("SELECT value FROM system_settings WHERE key = 'guest_printing_enabled'").first();
 
         // STRICT FAIL-CLOSED SAFETY:
         // Only the exact string "false" can unpause the queue.
@@ -275,21 +275,21 @@ export class PrintBridgeApi {
     if (typeof settings.queuePaused === 'boolean') {
       this.queuePaused = settings.queuePaused;
       if (this.db) {
-        await this.db.prepare('INSERT INTO system_settings (key, value, updated_at) VALUES ("queue_paused", ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at')
+        await this.db.prepare("INSERT INTO system_settings (key, value, updated_at) VALUES ('queue_paused', ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at")
           .bind(settings.queuePaused ? 'true' : 'false', Date.now()).run();
       }
     }
     if (typeof settings.maxCopiesLimit === 'number') {
       this.maxCopiesLimit = settings.maxCopiesLimit;
       if (this.db) {
-        await this.db.prepare('INSERT INTO system_settings (key, value, updated_at) VALUES ("max_copies_limit", ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at')
+        await this.db.prepare("INSERT INTO system_settings (key, value, updated_at) VALUES ('max_copies_limit', ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at")
           .bind(settings.maxCopiesLimit.toString(), Date.now()).run();
       }
     }
     if (typeof settings.guestPrintingEnabled === 'boolean') {
       this.guestPrintingEnabled = settings.guestPrintingEnabled;
       if (this.db) {
-        await this.db.prepare('INSERT INTO system_settings (key, value, updated_at) VALUES ("guest_printing_enabled", ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at')
+        await this.db.prepare("INSERT INTO system_settings (key, value, updated_at) VALUES ('guest_printing_enabled', ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at")
           .bind(settings.guestPrintingEnabled ? 'true' : 'false', Date.now()).run();
       }
     }
@@ -621,8 +621,8 @@ export class PrintBridgeApi {
           WHERE id = ? AND status = 'spooling'
         `).bind(reviewMsg, now, jobId).run();
         await this.db.prepare(`
-          INSERT INTO audit_logs (id, tenant_id, actor_user_id, actor_email, action, target_id, details, created_at)
-          VALUES (?, ?, 'admin', 'admin@office.local', 'cancel_too_late_manual_review', ?, ?, ?)
+          INSERT INTO audit_logs (id, tenant_id, event_type, job_id, actor, details, created_at)
+          VALUES (?, ?, 'cancel_too_late_manual_review', ?, 'admin@office.local', ?, ?)
         `).bind(`aud_${crypto.randomUUID().slice(0, 12)}`, job.tenantId, jobId, 'Cancellation requested while spooling', now).run().catch(() => {});
       } else {
         job.statusMessage = reviewMsg;
@@ -657,8 +657,8 @@ export class PrintBridgeApi {
         };
       }
       await this.db.prepare(`
-        INSERT INTO audit_logs (id, tenant_id, actor_user_id, actor_email, action, target_id, details, created_at)
-        VALUES (?, ?, 'admin', 'admin@office.local', 'job_cancelled', ?, ?, ?)
+        INSERT INTO audit_logs (id, tenant_id, event_type, job_id, actor, details, created_at)
+        VALUES (?, ?, 'job_cancelled', ?, 'admin@office.local', ?, ?)
       `).bind(`aud_${crypto.randomUUID().slice(0, 12)}`, job.tenantId, jobId, `Cancelled from ${job.status}`, now).run().catch(() => {});
     } else {
       job.status = 'cancelled';
@@ -1144,9 +1144,9 @@ export class PrintBridgeApi {
         return { success: false, error: 'Reconciliation raced with another state transition.', statusCode: 409 };
       }
       await this.db.prepare(`
-        INSERT INTO audit_logs (id, tenant_id, actor_user_id, actor_email, action, target_id, details, created_at)
-        VALUES (?, ?, ?, 'gateway@pc4.local', 'gateway_reconcile_outcome', ?, ?, ?)
-      `).bind(`aud_${crypto.randomUUID().slice(0, 12)}`, job.tenantId, req.agentId, req.jobId, `Reconciled spooling -> ${req.outcome}`, now).run().catch(() => {});
+        INSERT INTO audit_logs (id, tenant_id, event_type, job_id, actor, details, created_at)
+        VALUES (?, ?, 'gateway_reconcile_outcome', ?, ?, ?, ?)
+      `).bind(`aud_${crypto.randomUUID().slice(0, 12)}`, job.tenantId, req.jobId, req.agentId, `Reconciled spooling -> ${req.outcome}`, now).run().catch(() => {});
     } else {
       job.status = req.outcome;
       job.statusMessage = reconciledMsg;
@@ -1167,11 +1167,11 @@ export class PrintBridgeApi {
 
     if (this.db) {
       // 1. Delete R2 documents for completed/failed/cancelled/expired jobs after 48 minutes (keep history row until 48h).
-      // Clear r2_storage_key = NULL only after confirmed R2 deletion so failed deletions are retried on the next cron run.
+      // Set document_deleted_at ONLY after confirmed R2 deletion (r2_storage_key is NOT NULL in 0001_init.sql).
       const terminalDocs = await this.db.prepare(`
         SELECT id, r2_storage_key FROM print_jobs
         WHERE status IN ('completed', 'failed', 'cancelled', 'expired')
-          AND r2_storage_key IS NOT NULL
+          AND document_deleted_at IS NULL
           AND COALESCE(completed_at, updated_at, created_at) < ?
       `).bind(terminalDocCutoff).all();
 
@@ -1180,9 +1180,9 @@ export class PrintBridgeApi {
           try {
             await this.r2.delete(row.r2_storage_key);
             await this.db.prepare(`
-              UPDATE print_jobs SET r2_storage_key = NULL
+              UPDATE print_jobs SET document_deleted_at = ?
               WHERE id = ? AND status IN ('completed', 'failed', 'cancelled', 'expired')
-            `).bind(row.id).run();
+            `).bind(now, row.id).run();
             deletedDocumentsCount++;
           } catch (e) {
             console.error('R2 terminal doc cleanup error:', e);
@@ -1193,7 +1193,7 @@ export class PrintBridgeApi {
       // 2. Delete expired pending jobs (>48h) and old terminal history (>48h AND >=48m after terminal transition).
       // NEVER delete active (claimed/rendering/spooling) jobs, and NEVER delete a DB row if R2 deletion fails.
       const expiredJobs = await this.db.prepare(`
-        SELECT id, r2_storage_key, status FROM print_jobs
+        SELECT id, r2_storage_key, status, document_deleted_at FROM print_jobs
         WHERE (status = 'pending' AND created_at < ?)
            OR (status IN ('completed', 'failed', 'cancelled', 'expired')
                AND created_at < ?
@@ -1201,8 +1201,8 @@ export class PrintBridgeApi {
       `).bind(pendingCutoff, historyCutoff, terminalDocCutoff).all();
 
       for (const row of expiredJobs.results ?? []) {
-        let storageCleared = !row.r2_storage_key;
-        if (this.r2 && row.r2_storage_key) {
+        let storageCleared = Boolean(row.document_deleted_at) || !row.r2_storage_key;
+        if (!row.document_deleted_at && this.r2 && row.r2_storage_key) {
           try {
             await this.r2.delete(row.r2_storage_key);
             deletedDocumentsCount++;
@@ -1210,7 +1210,7 @@ export class PrintBridgeApi {
           } catch (e) {
             console.error('R2 expired job cleanup error:', e);
             if (row.status === 'pending') {
-              // Mark pending job expired so it cannot be claimed, while preserving r2_storage_key for durable retry
+              // Mark pending job expired so it cannot be claimed, while keeping document_deleted_at NULL for retry
               await this.db.prepare(`
                 UPDATE print_jobs SET status = 'expired', completed_at = ?, updated_at = ?
                 WHERE id = ? AND status = 'pending'

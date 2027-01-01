@@ -10,15 +10,36 @@ using PrintBridgeAgent.Spooler;
 
 namespace PrintBridgeAgent.Rendering;
 
-public record OffscreenRenderMetrics(int PageCount, int FirstPageWidthPx, int FirstPageHeightPx, int NonWhitePixels);
+public record OffscreenRenderMetrics(int PageCount, int FirstPageWidthPx, int FirstPageHeightPx, int NonWhitePixels, int WhitePixels = 0);
 
 /// <summary>
 /// Deterministic PDFium-based Windows GDI printer (Docnet.Core, MIT License).
 /// Preserves prepared PDF aspect ratio and orientation without re-applying N-up,
-/// margins, or browser scaling.
+/// margins, or browser scaling, and composites transparent PDF backgrounds over white.
 /// </summary>
 public class PdfiumDocumentPrinter : IDriverPrinter
 {
+    private static (int nonWhite, int white) CountCompositedPixels(byte[] bgra)
+    {
+        int nonWhite = 0;
+        int white = 0;
+        for (int i = 0; i + 3 < bgra.Length; i += 4)
+        {
+            byte b = bgra[i];
+            byte g = bgra[i + 1];
+            byte r = bgra[i + 2];
+            byte a = bgra[i + 3];
+            int cb = (b * a + 255 * (255 - a)) / 255;
+            int cg = (g * a + 255 * (255 - a)) / 255;
+            int cr = (r * a + 255 * (255 - a)) / 255;
+            if (cb < 245 || cg < 245 || cr < 245)
+                nonWhite++;
+            else
+                white++;
+        }
+        return (nonWhite, white);
+    }
+
     /// <summary>
     /// Offscreen PDFium rasterization helper for automated CI fidelity verification
     /// across A4, A5, Letter, portrait, landscape, mixed-orientation, and Unicode PDFs.
@@ -36,16 +57,8 @@ public class PdfiumDocumentPrinter : IDriverPrinter
         byte[] bgra = pageReader.GetImage();
         int width = pageReader.GetPageWidth();
         int height = pageReader.GetPageHeight();
-
-        int nonWhite = 0;
-        for (int i = 0; i + 3 < bgra.Length; i += 4)
-        {
-            if (bgra[i] < 245 || bgra[i + 1] < 245 || bgra[i + 2] < 245)
-            {
-                nonWhite++;
-            }
-        }
-        return new OffscreenRenderMetrics(pageCount, width, height, nonWhite);
+        var (nonWhite, white) = CountCompositedPixels(bgra);
+        return new OffscreenRenderMetrics(pageCount, width, height, nonWhite, white);
     }
 
     public static List<OffscreenRenderMetrics> RenderAllPagesOffscreenForVerification(byte[] pdfBytes, int maxDimensionPx = 1200)
@@ -64,15 +77,8 @@ public class PdfiumDocumentPrinter : IDriverPrinter
             byte[] bgra = pageReader.GetImage();
             int width = pageReader.GetPageWidth();
             int height = pageReader.GetPageHeight();
-            int nonWhite = 0;
-            for (int i = 0; i + 3 < bgra.Length; i += 4)
-            {
-                if (bgra[i] < 245 || bgra[i + 1] < 245 || bgra[i + 2] < 245)
-                {
-                    nonWhite++;
-                }
-            }
-            results.Add(new OffscreenRenderMetrics(pageCount, width, height, nonWhite));
+            var (nonWhite, white) = CountCompositedPixels(bgra);
+            results.Add(new OffscreenRenderMetrics(pageCount, width, height, nonWhite, white));
         }
         return results;
     }
@@ -144,9 +150,10 @@ public class PdfiumDocumentPrinter : IDriverPrinter
                     bmp.UnlockBits(bmpData);
                 }
 
-                // Aspect-ratio-preserving placement inside e.PageBounds (zero stretching or clipping)
+                // Clear to opaque white before drawing and preserve aspect ratio inside e.PageBounds (zero stretching or clipping)
                 if (e.Graphics != null)
                 {
+                    e.Graphics.Clear(Color.White);
                     var bounds = e.PageBounds;
                     float scale = Math.Min((float)bounds.Width / width, (float)bounds.Height / height);
                     float drawW = width * scale;

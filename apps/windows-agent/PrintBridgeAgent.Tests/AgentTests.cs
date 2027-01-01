@@ -477,7 +477,8 @@ public class AgentTests
             double expectedRatio = (double)w / h;
             double actualRatio = (double)m.FirstPageWidthPx / m.FirstPageHeightPx;
             Assert.InRange(Math.Abs(expectedRatio - actualRatio), 0.0, 0.03);
-            Assert.True(m.NonWhitePixels > 500);
+            Assert.True(m.NonWhitePixels > 500, $"Expected drawn content pixels > 500, got {m.NonWhitePixels}");
+            Assert.True(m.WhitePixels > 500, $"Expected white background pixels > 500, got {m.WhitePixels}");
         }
 
         // Mixed-orientation 2-page PDF: page 1 portrait (595x842), page 2 landscape (842x595)
@@ -486,7 +487,35 @@ public class AgentTests
         Assert.Equal(2, pages.Count);
         Assert.True(pages[0].FirstPageHeightPx > pages[0].FirstPageWidthPx); // Portrait
         Assert.True(pages[1].FirstPageWidthPx > pages[1].FirstPageHeightPx); // Landscape
-        Assert.True(pages[0].NonWhitePixels > 500 && pages[1].NonWhitePixels > 500);
+        Assert.True(pages[0].NonWhitePixels > 500 && pages[0].WhitePixels > 500);
+        Assert.True(pages[1].NonWhitePixels > 500 && pages[1].WhitePixels > 500);
+    }
+
+    [Fact]
+    public async Task AgentWorker_CrashDuringOrAfterSpoolerNeverResubmits()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "pb_crash_" + Guid.NewGuid());
+        try
+        {
+            var throwingSpooler = new ThrowingDriverSpooler();
+            var handler = new MockHttpMessageHandler();
+            var client = new HttpClient(handler) { BaseAddress = new Uri("http://mock-api.local") };
+            var config = new AgentConfig("http://mock-api.local", "test-key", "pc4", "MockPrinter", tempRoot, 1, false, true);
+
+            var worker = new AgentWorker(config, throwingSpooler, client);
+            bool ok = await worker.ProcessNextJobAsync();
+            Assert.False(ok);
+            Assert.Equal("failed", handler.LastReportedStatus); // Crash after spooling ack marks failed, never resubmits
+
+            // Subsequent poll with NoClaim=true confirms no duplicate handoff occurs
+            handler.NoClaim = true;
+            await worker.ProcessNextJobAsync();
+            Assert.Equal(1, throwingSpooler.AttemptCount);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
+        }
     }
 
     private static byte[] BuildMinimalVectorPdf(int widthPt, int heightPt)
@@ -658,5 +687,18 @@ public class MockHttpMessageHandler : HttpMessageHandler
         }
 
         return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+    }
+}
+
+public class ThrowingDriverSpooler : IPrinterSpooler, IDriverPrinter
+{
+    public int AttemptCount { get; private set; }
+    public bool IsPrinterAvailable(string printerPath) => true;
+    public SpoolResult SubmitSpoolJob(string printerPath, string docName, byte[] pclOrPrnPayload, PrintSettings settings) =>
+        new(false, null, "Not used");
+    public DriverPrintResult PrintDocumentViaDriver(string printerPath, string docName, string filePath, string format, PrintSettings settings)
+    {
+        AttemptCount++;
+        throw new IOException("Simulated process/spooler crash during handoff");
     }
 }
