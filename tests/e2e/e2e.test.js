@@ -86,14 +86,17 @@ const index_js_2 = require("../../packages/renderers/dist/index.js");
             statusMessage: 'Spooler confirmed output of 2 pages on office printer'
         }, apiKey);
         strict_1.default.equal(updateRes.success, true);
-        // 6. Verify data safety: storage payload deleted from Cloudflare R2
+        // 6. Verify 48-minute terminal retention (not deleted prematurely), then cleanupExpired() deletion
+        strict_1.default.ok(api.getFileBytes(claimRes.job.r2StorageKey));
+        const finalJob = await api.getJob(jobId);
+        strict_1.default.equal(finalJob?.status, 'completed');
+        strict_1.default.ok(finalJob?.completedAt);
+        finalJob.completedAt = Date.now() - 49 * 60 * 1000;
+        await api.cleanupExpired();
         strict_1.default.equal(api.getFileBytes(claimRes.job.r2StorageKey), undefined);
         // 7. Gateway securely deletes local job directory
         node_fs_1.default.rmSync(jobDir, { recursive: true, force: true });
         strict_1.default.equal(node_fs_1.default.existsSync(jobDir), false);
-        const finalJob = await api.getJob(jobId);
-        strict_1.default.equal(finalJob?.status, 'completed');
-        strict_1.default.ok(finalJob?.completedAt);
     }
     finally {
         node_fs_1.default.rmSync(tempDir, { recursive: true, force: true });

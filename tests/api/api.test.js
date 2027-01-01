@@ -940,23 +940,179 @@ const TEST_ADMIN_PASSWORD = 'super-secret-admin-pw';
         { id: 'j_fail_r2', r2_storage_key: 'uploads/fail_key.pdf', status: 'completed', completed_at: now - 60 * 60 * 1000, created_at: now - 2 * 3600 * 1000 },
         { id: 'j_ok_r2', r2_storage_key: 'uploads/ok_key.pdf', status: 'completed', completed_at: now - 60 * 60 * 1000, created_at: now - 2 * 3600 * 1000 }
     ];
+    const clearedKeysInD1 = [];
     const mockD1 = {
         prepare: (sql) => ({
-            bind: () => ({
+            bind: (...args) => ({
                 async first() { return null; },
                 async all() {
-                    if (sql.includes("status IN ('completed', 'failed', 'cancelled')")) {
+                    if (sql.includes('r2_storage_key IS NOT NULL')) {
                         return { results: rows };
                     }
                     return { results: [] };
                 },
-                async run() { return { meta: { changes: 1 } }; }
+                async run() {
+                    if (sql.includes('SET r2_storage_key = NULL')) {
+                        clearedKeysInD1.push(args[0]);
+                    }
+                    return { meta: { changes: 1 } };
+                }
             })
         })
     };
     const api = new index_js_1.PrintBridgeApi({ apiKey: TEST_AGENT_KEY, db: mockD1, r2: mockR2 });
     const res = await api.cleanupExpired();
-    // Should not throw; j_ok_r2 should still be deleted even when j_fail_r2 threw
+    // Should not throw; j_ok_r2 is deleted and cleared in D1, while j_fail_r2 keeps its DB reference for retry
     strict_1.default.ok(r2Deleted.includes('uploads/ok_key.pdf'));
+    strict_1.default.ok(clearedKeysInD1.includes('j_ok_r2'));
+    strict_1.default.ok(!clearedKeysInD1.includes('j_fail_r2'));
     strict_1.default.equal(res.deletedDocumentsCount >= 1, true);
+});
+(0, node_test_1.default)('Phase 4.7.1: replay validates lease/expiry, distinguishes authorized vs replayed, and supports durable reconciliation', async () => {
+    const api = new index_js_1.PrintBridgeApi({ apiKey: TEST_AGENT_KEY, adminPassword: TEST_ADMIN_PASSWORD });
+    const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]);
+    const created = await api.createJob({
+        tenantId: 'dtc-office', userId: 'u1', userEmail: 'u1@office.local', guestName: 'Guest',
+        printerId: 'hp-laserjet-m1136', filename: 'replay.pdf', fileBytes: pdfBytes, settings: defaultSettings
+    });
+    const claim = await api.claimJob({ agentId: 'pc4', agentVersion: '1.0.0', supportedPrinters: ['hp-laserjet-m1136'] }, TEST_AGENT_KEY);
+    const jobId = claim.job.id;
+    const lease = claim.leaseToken;
+    // 1. First spooling transition is newly authorized
+    const firstAck = await api.updateJobStatus({ jobId, agentId: 'pc4', leaseToken: lease, status: 'spooling' }, TEST_AGENT_KEY);
+    strict_1.default.equal(firstAck.success, true);
+    strict_1.default.equal(firstAck.authorized, true);
+    strict_1.default.equal(firstAck.replayed, false);
+    // 2. Replayed spooling with valid lease returns authorized:false, replayed:true
+    const replayAck = await api.updateJobStatus({ jobId, agentId: 'pc4', leaseToken: lease, status: 'spooling' }, TEST_AGENT_KEY);
+    strict_1.default.equal(replayAck.success, true);
+    strict_1.default.equal(replayAck.authorized, false);
+    strict_1.default.equal(replayAck.replayed, true);
+    // 3. Replay with invalid lease fails with 403 (not 200)
+    const badLeaseReplay = await api.updateJobStatus({ jobId, agentId: 'pc4', leaseToken: 'wrong-lease', status: 'spooling' }, TEST_AGENT_KEY);
+    strict_1.default.equal(badLeaseReplay.success, false);
+    strict_1.default.equal(badLeaseReplay.statusCode, 403);
+    // 4. Replay with expired lease fails with 403 (not 200)
+    claim.job.leaseExpiresAt = Date.now() - 5000;
+    const expiredReplay = await api.updateJobStatus({ jobId, agentId: 'pc4', leaseToken: lease, status: 'spooling' }, TEST_AGENT_KEY);
+    strict_1.default.equal(expiredReplay.success, false);
+    strict_1.default.equal(expiredReplay.statusCode, 403);
+    // 5. Durable gateway reconciliation recovers unresolved spooling -> completed even after lease expiry
+    const rec = await api.reconcileJobOutcome({ jobId, agentId: 'pc4', leaseToken: lease, outcome: 'completed', statusMessage: 'Spooler accepted' }, TEST_AGENT_KEY);
+    strict_1.default.equal(rec.success, true);
+    strict_1.default.equal(rec.reconciled, true);
+    strict_1.default.equal((await api.getJob(jobId))?.status, 'completed');
+});
+(0, node_test_1.default)('Phase 4.7.1: deterministic terminal retention (47m/49m, 47h/49h, late completion, no premature delete)', async () => {
+    const api = new index_js_1.PrintBridgeApi({ apiKey: TEST_AGENT_KEY, adminPassword: TEST_ADMIN_PASSWORD });
+    const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]);
+    const j1 = (await api.createJob({
+        tenantId: 'dtc-office', userId: 'u1', userEmail: 'u1@office.local', guestName: 'T1',
+        printerId: 'hp-laserjet-m1136', filename: 't1.pdf', fileBytes: pdfBytes, settings: defaultSettings
+    })).job;
+    const c1 = await api.claimJob({ agentId: 'pc4', agentVersion: '1.0.0', supportedPrinters: ['hp-laserjet-m1136'] }, TEST_AGENT_KEY);
+    await api.updateJobStatus({ jobId: j1.id, agentId: 'pc4', leaseToken: c1.leaseToken, status: 'completed' }, TEST_AGENT_KEY);
+    // Document MUST NOT be deleted immediately upon completion
+    strict_1.default.ok(api.getFileBytes(j1.r2StorageKey), 'Terminal document must be retained for 48 minutes');
+    // At 47 minutes after completion: still retained
+    const now = Date.now();
+    j1.completedAt = now - 47 * 60 * 1000;
+    j1.createdAt = now - 2 * 3600 * 1000;
+    await api.cleanupExpired();
+    strict_1.default.ok(api.getFileBytes(j1.r2StorageKey), '47m terminal document must still be retained');
+    // At 49 minutes after completion: document deleted, history row kept
+    const key1 = j1.r2StorageKey;
+    j1.completedAt = now - 49 * 60 * 1000;
+    await api.cleanupExpired();
+    strict_1.default.equal(api.getFileBytes(key1), undefined, '49m terminal document must be deleted');
+    strict_1.default.ok(await api.getJob(j1.id), 'History row must be kept until 48h');
+    // Late completion: created 48h05m ago, completed 15m ago -> MUST keep both doc and row until 48m after completion
+    const jLate = (await api.createJob({
+        tenantId: 'dtc-office', userId: 'u2', userEmail: 'u2@office.local', guestName: 'Late',
+        printerId: 'hp-laserjet-m1136', filename: 'late.pdf', fileBytes: pdfBytes, settings: defaultSettings
+    })).job;
+    const cLate = await api.claimJob({ agentId: 'pc4', agentVersion: '1.0.0', supportedPrinters: ['hp-laserjet-m1136'] }, TEST_AGENT_KEY);
+    await api.updateJobStatus({ jobId: jLate.id, agentId: 'pc4', leaseToken: cLate.leaseToken, status: 'completed' }, TEST_AGENT_KEY);
+    jLate.createdAt = now - (48 * 3600 * 1000 + 5 * 60 * 1000);
+    jLate.completedAt = now - 15 * 60 * 1000;
+    await api.cleanupExpired();
+    strict_1.default.ok(api.getFileBytes(jLate.r2StorageKey), 'Late-completing job document must be retained full 48m');
+    strict_1.default.ok(await api.getJob(jLate.id), 'Late-completing job history must not be bypassed before 48m');
+    // Pending job at 47h (kept) vs 49h (cleaned)
+    const jPend = (await api.createJob({
+        tenantId: 'dtc-office', userId: 'u3', userEmail: 'u3@office.local', guestName: 'Pend',
+        printerId: 'hp-laserjet-m1136', filename: 'pend.pdf', fileBytes: pdfBytes, settings: defaultSettings
+    })).job;
+    jPend.createdAt = now - 47 * 3600 * 1000;
+    await api.cleanupExpired();
+    strict_1.default.ok(await api.getJob(jPend.id), '47h pending job must still be retained');
+    jPend.createdAt = now - 49 * 3600 * 1000;
+    await api.cleanupExpired();
+    strict_1.default.equal(await api.getJob(jPend.id), undefined, '49h pending job must be cleaned');
+});
+(0, node_test_1.default)('Phase 4.7.1: safe cancellation cancels pending/claimed with 48m retention and blocks spooling cancellation', async () => {
+    const api = new index_js_1.PrintBridgeApi({ apiKey: TEST_AGENT_KEY, adminPassword: TEST_ADMIN_PASSWORD });
+    const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]);
+    const jPending = (await api.createJob({
+        tenantId: 'dtc-office', userId: 'u1', userEmail: 'u1@office.local', guestName: 'C1',
+        printerId: 'hp-laserjet-m1136', filename: 'c1.pdf', fileBytes: pdfBytes, settings: defaultSettings
+    })).job;
+    const cRes1 = await api.cancelJob(jPending.id);
+    strict_1.default.equal(cRes1.success, true);
+    strict_1.default.equal(jPending.status, 'cancelled');
+    strict_1.default.ok(api.getFileBytes(jPending.r2StorageKey), 'Cancelled document must be retained for 48m');
+    const jSpool = (await api.createJob({
+        tenantId: 'dtc-office', userId: 'u2', userEmail: 'u2@office.local', guestName: 'C2',
+        printerId: 'hp-laserjet-m1136', filename: 'c2.pdf', fileBytes: pdfBytes, settings: defaultSettings
+    })).job;
+    const claim = await api.claimJob({ agentId: 'pc4', agentVersion: '1.0.0', supportedPrinters: ['hp-laserjet-m1136'] }, TEST_AGENT_KEY);
+    await api.updateJobStatus({ jobId: jSpool.id, agentId: 'pc4', leaseToken: claim.leaseToken, status: 'spooling' }, TEST_AGENT_KEY);
+    const cRes2 = await api.cancelJob(jSpool.id);
+    strict_1.default.equal(cRes2.success, false);
+    strict_1.default.equal(cRes2.code, 'TOO_LATE_TO_CANCEL');
+    strict_1.default.equal(cRes2.manualReviewRequired, true);
+    strict_1.default.equal(cRes2.statusCode, 409);
+});
+(0, node_test_1.default)('Phase 4.7.1: production keeps guest printing disabled even if D1 guest_printing_enabled=true', async () => {
+    const mockD1 = {
+        prepare: (sql) => ({
+            async first() {
+                if (sql.includes('guest_printing_enabled'))
+                    return { value: 'true' };
+                if (sql.includes('queue_paused'))
+                    return { value: 'false' };
+                return null;
+            },
+            bind: () => ({
+                async first() {
+                    if (sql.includes('guest_printing_enabled'))
+                        return { value: 'true' };
+                    if (sql.includes('queue_paused'))
+                        return { value: 'false' };
+                    return null;
+                },
+                async all() { return { results: [] }; },
+                async run() { return { meta: { changes: 1 } }; }
+            })
+        })
+    };
+    const prodEnv = {
+        ENVIRONMENT: 'production',
+        GATEWAY_API_KEY: TEST_AGENT_KEY,
+        ADMIN_PASSWORD: TEST_ADMIN_PASSWORD,
+        DB: mockD1,
+        STORAGE: { async put() { }, async get() { return null; }, async delete() { } }
+    };
+    const guestRes = await index_js_1.default.fetch(new Request('https://example.com/api/jobs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            guestName: 'Guest',
+            printerId: 'hp-laserjet-m1136',
+            filename: 'test.pdf',
+            fileBase64: btoa('%PDF-1.4\n'),
+            settings: defaultSettings
+        })
+    }), prodEnv);
+    strict_1.default.equal(guestRes.status, 403);
 });

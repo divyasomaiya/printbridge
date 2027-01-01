@@ -152,7 +152,7 @@ const ALLOWED_STATUS_TRANSITIONS: Record<JobStatus, JobStatus[]> = {
   pending: ['claimed', 'cancelled'],
   claimed: ['rendering', 'spooling', 'completed', 'failed', 'cancelled'],
   rendering: ['spooling', 'completed', 'failed', 'cancelled'],
-  spooling: ['completed', 'failed', 'cancelled'],
+  spooling: ['completed', 'failed'],
   completed: [], // Terminal
   failed: [],    // Terminal
   cancelled: [], // Terminal
@@ -178,6 +178,7 @@ export class PrintBridgeApi {
   private r2?: any;
   private isProduction: boolean = false;
   private isStaging: boolean = false;
+  private allowGuestInProduction: boolean = false;
   private queuePaused: boolean = false;
   private maxCopiesLimit: number = 99;
   private guestPrintingEnabled: boolean = true;
@@ -194,6 +195,7 @@ export class PrintBridgeApi {
     r2?: any;
     isProduction?: boolean;
     isStaging?: boolean;
+    allowGuestInProduction?: boolean;
   }) {
     if (options?.apiKey) this.gatewayApiKey = options.apiKey;
     if (options?.employeeSecret) this.employeeAuthSecret = options.employeeSecret;
@@ -211,6 +213,7 @@ export class PrintBridgeApi {
     if (options?.r2) this.r2 = options.r2;
     this.isProduction = options?.isProduction ?? false;
     this.isStaging = options?.isStaging ?? false;
+    this.allowGuestInProduction = options?.allowGuestInProduction ?? false;
 
     if (this.isProduction || this.isStaging) {
       if (!this.db) {
@@ -248,10 +251,10 @@ export class PrintBridgeApi {
           }
         }
 
-        // In production, guest printing is disabled by default unless explicitly set to 'true'
-        const guestEnabled = guestRow
-          ? guestRow.value === 'true'
-          : !this.isProduction;
+        // In production, guest printing is disabled by default unless BOTH env GUEST_PRINTING_ENABLED === 'true' and D1 setting === 'true'
+        const guestEnabled = this.isProduction
+          ? (this.allowGuestInProduction && guestRow?.value === 'true')
+          : (guestRow ? guestRow.value === 'true' : true);
 
         return { queuePaused: isPaused, maxCopiesLimit: maxCopies, guestPrintingEnabled: guestEnabled };
       } catch (dbErr) {
@@ -600,29 +603,73 @@ export class PrintBridgeApi {
     return tenantId ? all.filter(j => j.tenantId === tenantId) : all;
   }
 
-  async cancelJob(jobId: string): Promise<{ success: boolean; error?: string }> {
+  async cancelJob(jobId: string): Promise<{ success: boolean; status?: string; code?: string; statusCode?: number; manualReviewRequired?: boolean; error?: string }> {
     const job = await this.getJob(jobId);
-    if (!job) return { success: false, error: 'Job not found.' };
-    if (job.status === 'completed' || job.status === 'cancelled') {
-      return { success: false, error: `Cannot cancel job in '${job.status}' state.` };
+    if (!job) return { success: false, code: 'NOT_FOUND', statusCode: 404, error: 'Job not found.' };
+
+    if (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled' || job.status === 'expired') {
+      return { success: false, code: 'ALREADY_TERMINAL', statusCode: 409, error: `Cannot cancel job in '${job.status}' state.` };
     }
+
+    const now = Date.now();
+
+    if (job.status === 'spooling') {
+      const reviewMsg = '[MANUAL_REVIEW_REQUIRED] Cancellation requested during spooling; physical output cannot be cancelled automatically.';
+      if (this.db) {
+        await this.db.prepare(`
+          UPDATE print_jobs SET status_message = ?, updated_at = ?
+          WHERE id = ? AND status = 'spooling'
+        `).bind(reviewMsg, now, jobId).run();
+        await this.db.prepare(`
+          INSERT INTO audit_logs (id, tenant_id, actor_user_id, actor_email, action, target_id, details, created_at)
+          VALUES (?, ?, 'admin', 'admin@office.local', 'cancel_too_late_manual_review', ?, ?, ?)
+        `).bind(`aud_${crypto.randomUUID().slice(0, 12)}`, job.tenantId, jobId, 'Cancellation requested while spooling', now).run().catch(() => {});
+      } else {
+        job.statusMessage = reviewMsg;
+        job.updatedAt = now;
+      }
+      return {
+        success: false,
+        code: 'TOO_LATE_TO_CANCEL',
+        statusCode: 409,
+        manualReviewRequired: true,
+        error: 'Job is already spooling to the printer; physical cancellation cannot be guaranteed. Marked for manual review.'
+      };
+    }
+
+    const cancelMsg = job.status === 'pending'
+      ? 'Cancelled by administrator before claim'
+      : 'Cancelled by administrator before spooler handoff';
 
     if (this.db) {
-      await this.db.prepare('UPDATE print_jobs SET status = "cancelled", status_message = "Cancelled by administrator", updated_at = ? WHERE id = ?')
-        .bind(Date.now(), jobId).run();
+      const upd = await this.db.prepare(`
+        UPDATE print_jobs
+        SET status = 'cancelled', status_message = ?, lease_token = NULL, lease_expires_at = NULL, completed_at = ?, updated_at = ?
+        WHERE id = ? AND status = ?
+      `).bind(cancelMsg, now, now, jobId, job.status).run();
+      const changed = upd?.meta?.changes ?? upd?.changes ?? 0;
+      if (changed === 0) {
+        return {
+          success: false,
+          code: 'CONCURRENT_STATE_CHANGE',
+          statusCode: 409,
+          error: 'Cancellation raced with agent transition; refresh job state before retrying.'
+        };
+      }
+      await this.db.prepare(`
+        INSERT INTO audit_logs (id, tenant_id, actor_user_id, actor_email, action, target_id, details, created_at)
+        VALUES (?, ?, 'admin', 'admin@office.local', 'job_cancelled', ?, ?, ?)
+      `).bind(`aud_${crypto.randomUUID().slice(0, 12)}`, job.tenantId, jobId, `Cancelled from ${job.status}`, now).run().catch(() => {});
     } else {
       job.status = 'cancelled';
-      job.statusMessage = 'Cancelled by administrator';
-      job.updatedAt = Date.now();
+      job.statusMessage = cancelMsg;
+      job.completedAt = now;
+      job.updatedAt = now;
+      this.leaseHashes.delete(jobId);
     }
 
-    if (this.r2) {
-      await this.r2.delete(job.r2StorageKey);
-    } else {
-      this.storage.delete(job.r2StorageKey);
-    }
-
-    return { success: true };
+    // Do NOT delete R2/storage immediately; terminal documents are retained for 48 minutes before cleanupExpired() deletes them.
+    return { success: true, status: 'cancelled' };
   }
 
   /**
@@ -953,62 +1000,83 @@ export class PrintBridgeApi {
     };
   }
 
-  async updateJobStatus(req: UpdateJobStatusRequest, agentAuthToken?: string | null): Promise<{ success: boolean; error?: string; statusCode?: number }> {
+  async updateJobStatus(req: UpdateJobStatusRequest, agentAuthToken?: string | null): Promise<{
+    success: boolean;
+    authorized?: boolean;
+    replayed?: boolean;
+    jobId?: string;
+    status?: string;
+    error?: string;
+    statusCode?: number;
+  }> {
     try {
       this.assertAgentAuthenticated(agentAuthToken);
     } catch (e: any) {
-      return { success: false, error: e.message, statusCode: 401 };
+      return { success: false, authorized: false, error: e.message, statusCode: 401 };
     }
 
     const job = await this.getJob(req.jobId);
     if (!job) {
-      return { success: false, error: 'Job not found.', statusCode: 404 };
+      return { success: false, authorized: false, error: 'Job not found.', statusCode: 404 };
     }
 
-    if (job.claimedByAgentId && job.claimedByAgentId !== req.agentId) {
-      return { success: false, error: 'Agent ownership mismatch: job was claimed by a different agent.', statusCode: 403 };
+    if (job.tenantId !== this.defaultTenantId) {
+      return { success: false, authorized: false, error: 'Tenant mismatch.', statusCode: 403 };
     }
 
-    const validNextStates = ALLOWED_STATUS_TRANSITIONS[job.status] || [];
-    if (!validNextStates.includes(req.status)) {
-      // Idempotent replay: if already in the requested status by the same agent, acknowledge without re-printing
-      if (job.status === req.status && job.claimedByAgentId === req.agentId) {
-        return { success: true };
-      }
-      return { success: false, error: `Invalid state transition from '${job.status}' to '${req.status}'.`, statusCode: 409 };
+    if (!job.claimedByAgentId || job.claimedByAgentId !== req.agentId) {
+      return { success: false, authorized: false, error: 'Agent ownership mismatch: job was claimed by a different agent.', statusCode: 403 };
     }
 
+    // Validate lease token and expiry BEFORE checking idempotent replay or state transitions.
+    // Invalid or expired leases must never receive a 200 acknowledgement.
     const now = Date.now();
     const candidateHash = await sha256Hex(req.leaseToken);
     if (this.db) {
       const row = await this.db.prepare('SELECT lease_token, lease_expires_at FROM print_jobs WHERE id = ?').bind(req.jobId).first();
-      if (!row || row.lease_token !== candidateHash) {
-        return { success: false, error: 'Invalid lease token.', statusCode: 403 };
+      if (!row || !row.lease_token || row.lease_token !== candidateHash) {
+        return { success: false, authorized: false, error: 'Invalid lease token.', statusCode: 403 };
       }
       if (row.lease_expires_at && row.lease_expires_at < now) {
-        return { success: false, error: 'Job lease has expired.', statusCode: 403 };
+        return { success: false, authorized: false, error: 'Job lease has expired.', statusCode: 403 };
       }
     } else {
       const storedHash = this.leaseHashes.get(req.jobId);
       if (!storedHash || storedHash !== candidateHash) {
-        return { success: false, error: 'Invalid lease token.', statusCode: 403 };
+        return { success: false, authorized: false, error: 'Invalid lease token.', statusCode: 403 };
       }
       if (job.leaseExpiresAt && job.leaseExpiresAt < now) {
-        return { success: false, error: 'Job lease has expired.', statusCode: 403 };
+        return { success: false, authorized: false, error: 'Job lease has expired.', statusCode: 403 };
       }
     }
 
-    const completedAt = req.status === 'completed' ? now : null;
+    const validNextStates = ALLOWED_STATUS_TRANSITIONS[job.status] || [];
+    if (!validNextStates.includes(req.status)) {
+      // Idempotent replay: return success:true, authorized:false, replayed:true so the gateway NEVER treats a replay as fresh handoff authorization.
+      if (job.status === req.status) {
+        return {
+          success: true,
+          authorized: false,
+          replayed: true,
+          jobId: req.jobId,
+          status: job.status
+        };
+      }
+      return { success: false, authorized: false, error: `Invalid state transition from '${job.status}' to '${req.status}'.`, statusCode: 409 };
+    }
+
+    const isTerminal = req.status === 'completed' || req.status === 'failed';
+    const completedAt = isTerminal ? now : null;
 
     if (this.db) {
       const upd = await this.db.prepare(`
         UPDATE print_jobs
-        SET status = ?, status_message = ?, updated_at = ?, completed_at = ?
-        WHERE id = ? AND status = ? AND lease_token = ?
-      `).bind(req.status, req.statusMessage ?? null, now, completedAt, req.jobId, job.status, candidateHash).run();
+        SET status = ?, status_message = ?, updated_at = ?, completed_at = COALESCE(?, completed_at)
+        WHERE id = ? AND status = ? AND claimed_by_agent_id = ? AND lease_token = ?
+      `).bind(req.status, req.statusMessage ?? null, now, completedAt, req.jobId, job.status, req.agentId, candidateHash).run();
       const changed = upd?.meta?.changes ?? upd?.changes ?? 0;
       if (changed === 0) {
-        return { success: false, error: 'Atomic state transition failed: job state or lease changed concurrently.', statusCode: 409 };
+        return { success: false, authorized: false, error: 'Atomic state transition failed: job state or lease changed concurrently.', statusCode: 409 };
       }
     } else {
       job.status = req.status;
@@ -1017,19 +1085,76 @@ export class PrintBridgeApi {
       if (completedAt) job.completedAt = completedAt;
     }
 
-    if (req.status === 'completed' || req.status === 'failed') {
-      try {
-        if (this.r2) {
-          await this.r2.delete(job.r2StorageKey);
-        } else {
-          this.storage.delete(job.r2StorageKey);
-        }
-      } catch (delErr) {
-        console.error('Storage deletion error:', delErr);
+    // Do NOT delete R2/storage immediately on terminal state; terminal documents are retained for 48 minutes before cleanupExpired() deletes them.
+    return {
+      success: true,
+      authorized: true,
+      replayed: false,
+      jobId: req.jobId,
+      status: req.status
+    };
+  }
+
+  async reconcileJobOutcome(
+    req: { jobId: string; agentId: string; leaseToken: string; outcome: 'completed' | 'failed'; statusMessage?: string },
+    agentAuthToken?: string | null
+  ): Promise<{ success: boolean; reconciled?: boolean; jobId?: string; status?: string; error?: string; statusCode?: number }> {
+    try {
+      this.assertAgentAuthenticated(agentAuthToken);
+    } catch (e: any) {
+      return { success: false, error: e.message, statusCode: 401 };
+    }
+
+    const job = await this.getJob(req.jobId);
+    if (!job) return { success: false, error: 'Job not found.', statusCode: 404 };
+    if (!job.claimedByAgentId || job.claimedByAgentId !== req.agentId) {
+      return { success: false, error: 'Agent ownership mismatch.', statusCode: 403 };
+    }
+
+    const candidateHash = await sha256Hex(req.leaseToken);
+    if (this.db) {
+      const row = await this.db.prepare('SELECT lease_token FROM print_jobs WHERE id = ?').bind(req.jobId).first();
+      if (!row || !row.lease_token || row.lease_token !== candidateHash) {
+        return { success: false, error: 'Invalid lease token for reconciliation.', statusCode: 403 };
+      }
+    } else {
+      const storedHash = this.leaseHashes.get(req.jobId);
+      if (!storedHash || storedHash !== candidateHash) {
+        return { success: false, error: 'Invalid lease token for reconciliation.', statusCode: 403 };
       }
     }
 
-    return { success: true };
+    if (job.status === req.outcome) {
+      return { success: true, reconciled: false, jobId: req.jobId, status: job.status };
+    }
+    if (job.status !== 'spooling') {
+      return { success: false, error: `Cannot reconcile job in '${job.status}' state.`, statusCode: 409 };
+    }
+
+    const now = Date.now();
+    const reconciledMsg = `[RECONCILED_FROM_GATEWAY] ${req.statusMessage || 'Outcome reconciled after lost acknowledgement.'}`;
+    if (this.db) {
+      const upd = await this.db.prepare(`
+        UPDATE print_jobs
+        SET status = ?, status_message = ?, completed_at = ?, updated_at = ?
+        WHERE id = ? AND status = 'spooling' AND claimed_by_agent_id = ? AND lease_token = ?
+      `).bind(req.outcome, reconciledMsg, now, now, req.jobId, req.agentId, candidateHash).run();
+      const changed = upd?.meta?.changes ?? upd?.changes ?? 0;
+      if (changed === 0) {
+        return { success: false, error: 'Reconciliation raced with another state transition.', statusCode: 409 };
+      }
+      await this.db.prepare(`
+        INSERT INTO audit_logs (id, tenant_id, actor_user_id, actor_email, action, target_id, details, created_at)
+        VALUES (?, ?, ?, 'gateway@pc4.local', 'gateway_reconcile_outcome', ?, ?, ?)
+      `).bind(`aud_${crypto.randomUUID().slice(0, 12)}`, job.tenantId, req.agentId, req.jobId, `Reconciled spooling -> ${req.outcome}`, now).run().catch(() => {});
+    } else {
+      job.status = req.outcome;
+      job.statusMessage = reconciledMsg;
+      job.completedAt = now;
+      job.updatedAt = now;
+    }
+
+    return { success: true, reconciled: true, jobId: req.jobId, status: req.outcome };
   }
 
   async cleanupExpired(maxAgeMs = PENDING_MAX_RETENTION_MS): Promise<{ cleanedJobsCount: number; deletedDocumentsCount: number }> {
@@ -1041,10 +1166,12 @@ export class PrintBridgeApi {
     let deletedDocumentsCount = 0;
 
     if (this.db) {
-      // 1. Delete R2 documents for completed/failed/cancelled jobs after 48 minutes (keep history row until 48h)
+      // 1. Delete R2 documents for completed/failed/cancelled/expired jobs after 48 minutes (keep history row until 48h).
+      // Clear r2_storage_key = NULL only after confirmed R2 deletion so failed deletions are retried on the next cron run.
       const terminalDocs = await this.db.prepare(`
         SELECT id, r2_storage_key FROM print_jobs
-        WHERE status IN ('completed', 'failed', 'cancelled')
+        WHERE status IN ('completed', 'failed', 'cancelled', 'expired')
+          AND r2_storage_key IS NOT NULL
           AND COALESCE(completed_at, updated_at, created_at) < ?
       `).bind(terminalDocCutoff).all();
 
@@ -1052,6 +1179,10 @@ export class PrintBridgeApi {
         if (this.r2 && row.r2_storage_key) {
           try {
             await this.r2.delete(row.r2_storage_key);
+            await this.db.prepare(`
+              UPDATE print_jobs SET r2_storage_key = NULL
+              WHERE id = ? AND status IN ('completed', 'failed', 'cancelled', 'expired')
+            `).bind(row.id).run();
             deletedDocumentsCount++;
           } catch (e) {
             console.error('R2 terminal doc cleanup error:', e);
@@ -1059,24 +1190,43 @@ export class PrintBridgeApi {
         }
       }
 
-      // 2. Delete expired pending jobs (>48h) and old history (>48h). NEVER delete active (claimed/rendering/spooling) jobs.
+      // 2. Delete expired pending jobs (>48h) and old terminal history (>48h AND >=48m after terminal transition).
+      // NEVER delete active (claimed/rendering/spooling) jobs, and NEVER delete a DB row if R2 deletion fails.
       const expiredJobs = await this.db.prepare(`
         SELECT id, r2_storage_key, status FROM print_jobs
         WHERE (status = 'pending' AND created_at < ?)
-           OR (status IN ('completed', 'failed', 'cancelled', 'expired') AND created_at < ?)
-      `).bind(pendingCutoff, historyCutoff).all();
+           OR (status IN ('completed', 'failed', 'cancelled', 'expired')
+               AND created_at < ?
+               AND COALESCE(completed_at, updated_at, created_at) < ?)
+      `).bind(pendingCutoff, historyCutoff, terminalDocCutoff).all();
 
       for (const row of expiredJobs.results ?? []) {
+        let storageCleared = !row.r2_storage_key;
         if (this.r2 && row.r2_storage_key) {
           try {
             await this.r2.delete(row.r2_storage_key);
             deletedDocumentsCount++;
+            storageCleared = true;
           } catch (e) {
             console.error('R2 expired job cleanup error:', e);
+            if (row.status === 'pending') {
+              // Mark pending job expired so it cannot be claimed, while preserving r2_storage_key for durable retry
+              await this.db.prepare(`
+                UPDATE print_jobs SET status = 'expired', completed_at = ?, updated_at = ?
+                WHERE id = ? AND status = 'pending'
+              `).bind(now, now, row.id).run().catch(() => {});
+            }
           }
         }
-        await this.db.prepare('DELETE FROM print_jobs WHERE id = ?').bind(row.id).run();
-        cleanedJobsCount++;
+        if (storageCleared) {
+          const del = await this.db.prepare(`
+            DELETE FROM print_jobs
+            WHERE id = ? AND status IN ('pending', 'completed', 'failed', 'cancelled', 'expired')
+          `).bind(row.id).run();
+          if ((del?.meta?.changes ?? del?.changes ?? 1) > 0) {
+            cleanedJobsCount++;
+          }
+        }
       }
 
       // 3. Delete operational audit logs older than 48 hours (never deletes staff_users, printers, or system_settings)
@@ -1096,20 +1246,44 @@ export class PrintBridgeApi {
       const isTerminal = job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled' || job.status === 'expired';
       const terminalRefTime = job.completedAt ?? job.updatedAt ?? job.createdAt;
 
-      if (isTerminal && terminalRefTime < terminalDocCutoff) {
-        if (this.storage.delete(job.r2StorageKey)) {
-          deletedDocumentsCount++;
+      if (isTerminal && job.r2StorageKey && terminalRefTime < terminalDocCutoff) {
+        try {
+          if (this.storage.delete(job.r2StorageKey)) {
+            deletedDocumentsCount++;
+          }
+          job.r2StorageKey = '';
+        } catch (e) {
+          console.error('In-memory storage terminal cleanup error:', e);
         }
       }
 
-      if ((job.status === 'pending' && job.createdAt < pendingCutoff) || (isTerminal && job.createdAt < historyCutoff)) {
-        if (this.storage.delete(job.r2StorageKey)) {
-          deletedDocumentsCount++;
+      const pendingExpired = job.status === 'pending' && job.createdAt < pendingCutoff;
+      const historyExpired = isTerminal && job.createdAt < historyCutoff && terminalRefTime < terminalDocCutoff;
+
+      if (pendingExpired || historyExpired) {
+        let storageCleared = !job.r2StorageKey;
+        if (job.r2StorageKey) {
+          try {
+            if (this.storage.delete(job.r2StorageKey)) {
+              deletedDocumentsCount++;
+            }
+            job.r2StorageKey = '';
+            storageCleared = true;
+          } catch (e) {
+            console.error('In-memory storage expired cleanup error:', e);
+            if (job.status === 'pending') {
+              job.status = 'expired';
+              job.completedAt = now;
+              job.updatedAt = now;
+            }
+          }
         }
-        this.leaseHashes.delete(id);
-        this.receiptTokens.delete(id);
-        this.jobs.delete(id);
-        cleanedJobsCount++;
+        if (storageCleared) {
+          this.leaseHashes.delete(id);
+          this.receiptTokens.delete(id);
+          this.jobs.delete(id);
+          cleanedJobsCount++;
+        }
       }
     }
     return { cleanedJobsCount, deletedDocumentsCount };
@@ -1430,7 +1604,8 @@ export default {
         db: env.DB,
         r2: env.STORAGE,
         isProduction: isProd,
-        isStaging
+        isStaging,
+        allowGuestInProduction: (env as any).GUEST_PRINTING_ENABLED === 'true'
       });
     } else {
       if (!cachedDevApi) {
@@ -1619,7 +1794,7 @@ export default {
         }
         const jobId = url.pathname.replace('/api/admin/queue/', '').replace('/cancel', '');
         const res = await api.cancelJob(jobId);
-        return new Response(JSON.stringify(res), { status: res.success ? 200 : 400, headers });
+        return new Response(JSON.stringify(res), { status: res.success ? 200 : (res.statusCode || 400), headers });
       }
 
       if (url.pathname === '/api/admin/settings' && request.method === 'GET') {
@@ -1873,6 +2048,23 @@ export default {
         const agentKey = request.headers.get('X-Agent-Key');
         const body = (await request.json()) as UpdateJobStatusRequest;
         const res = await api.updateJobStatus(body, agentKey);
+        return new Response(JSON.stringify(res), {
+          status: res.success ? 200 : (res.statusCode || 400),
+          headers
+        });
+      }
+
+      // Agent durable reconciliation endpoint for unresolved post-handoff outcomes
+      if (url.pathname === '/api/agent/reconcile' && request.method === 'POST') {
+        const agentKey = request.headers.get('X-Agent-Key');
+        const body = (await request.json()) as {
+          jobId: string;
+          agentId: string;
+          leaseToken: string;
+          outcome: 'completed' | 'failed';
+          statusMessage?: string;
+        };
+        const res = await api.reconcileJobOutcome(body, agentKey);
         return new Response(JSON.stringify(res), {
           status: res.success ? 200 : (res.statusCode || 400),
           headers

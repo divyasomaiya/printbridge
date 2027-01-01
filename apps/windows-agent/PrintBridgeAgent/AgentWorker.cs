@@ -13,8 +13,9 @@ public class AgentWorker
     private readonly IPrinterSpooler _spooler;
     private readonly IDriverPrinter? _driverPrinter;
     private readonly HttpClient _httpClient;
+    private readonly string _reconciliationPath;
 
-    public AgentWorker(AgentConfig config, IPrinterSpooler? spooler = null, HttpClient? httpClient = null, IDriverPrinter? driverPrinter = null)
+    public AgentWorker(AgentConfig config, IPrinterSpooler? spooler = null, HttpClient? httpClient = null, IDriverPrinter? driverPrinter = null, string? reconciliationPath = null)
     {
         _config = config;
         _sandbox = new FileSandbox(config.TempDirectory);
@@ -25,11 +26,13 @@ public class AgentWorker
         {
             _httpClient.DefaultRequestHeaders.Add("X-Agent-Key", config.AgentKey);
         }
+        _reconciliationPath = reconciliationPath ?? Path.Combine(config.TempDirectory, "pending-reconciliation.json");
     }
 
     public FileSandbox Sandbox => _sandbox;
     public IPrinterSpooler Spooler => _spooler;
     public IDriverPrinter? DriverPrinter => _driverPrinter;
+    public string ReconciliationPath => _reconciliationPath;
 
     /// <summary>
     /// Executes a single polling and processing cycle.
@@ -37,6 +40,7 @@ public class AgentWorker
     /// </summary>
     public async Task<bool> ProcessNextJobAsync()
     {
+        await ReconcilePendingOutcomesAsync();
         Console.WriteLine($"[{DateTime.UtcNow:s}] Polling for jobs from {_config.ApiBaseUrl}...");
 
         string? claimedJobId = null;
@@ -170,9 +174,9 @@ public class AgentWorker
 
                 if (isPreRenderedPcl)
                 {
-                    if (!await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "spooling", "Pre-rendered PCL/PRN ready; awaiting server spooling lock."))
+                    if (!await AuthorizeSpoolingAsync(claimedJobId, leaseToken ?? "", "Pre-rendered PCL/PRN ready; awaiting server spooling lock."))
                     {
-                        Console.WriteLine($"[ABORT_HANDOFF] Server did not acknowledge 'spooling' transition for job {claimedJobId}. Skipping spool submission to prevent duplicates.");
+                        Console.WriteLine($"[ABORT_HANDOFF] Server did not authorize 'spooling' transition for job {claimedJobId}. Skipping spool submission to prevent duplicates.");
                         return false;
                     }
 
@@ -181,9 +185,10 @@ public class AgentWorker
                     if (spoolRes.Success)
                     {
                         Console.WriteLine($"Spooler acceptance confirmed (physical print unconfirmed): {spoolRes.Message}");
-                        if (!await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "completed", $"Spooler accepted (physical output unconfirmed): {spoolRes.Message}"))
+                        string doneMsg = $"Spooler accepted (physical output unconfirmed): {spoolRes.Message}";
+                        if (!await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "completed", doneMsg))
                         {
-                            Console.WriteLine($"[RECONCILE_NEEDED] Job {claimedJobId} was handed to spooler but completion ack failed. Job remains 'spooling' on server and will NOT be retried.");
+                            RecordPendingReconciliation(claimedJobId, leaseToken ?? "", "completed", doneMsg);
                         }
                     }
                     else
@@ -195,10 +200,10 @@ public class AgentWorker
                 }
 
                 // MANDATORY DUPLICATE-PRINT GUARD:
-                // Require positive HTTP 2xx acknowledgement of 'spooling' transition BEFORE any driver/PDFium handoff.
-                if (!await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "spooling", "Submitting prepared document to Windows print pipeline."))
+                // Require explicit server authorization (HTTP 2xx + authorized:true + replayed:false) BEFORE any driver/PDFium handoff.
+                if (!await AuthorizeSpoolingAsync(claimedJobId, leaseToken ?? "", "Submitting prepared document to Windows print pipeline."))
                 {
-                    Console.WriteLine($"[ABORT_HANDOFF] Server did not acknowledge 'spooling' transition for job {claimedJobId}. Aborting print to prevent duplicate output.");
+                    Console.WriteLine($"[ABORT_HANDOFF] Server did not authorize 'spooling' transition for job {claimedJobId}. Aborting print to prevent duplicate output.");
                     return false;
                 }
 
@@ -209,9 +214,9 @@ public class AgentWorker
                     if (pdfRes.Success)
                     {
                         Console.WriteLine($"[PDFIUM_ACCEPTED] {pdfRes.Message}");
-                        if (!await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "completed", pdfRes.Message))
+                        if (!await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "completed", pdfRes.Message ?? "Accepted by PDFium/spooler."))
                         {
-                            Console.WriteLine($"[RECONCILE_NEEDED] Job {claimedJobId} accepted by PDFium/spooler but completion ack failed. Will NOT retry.");
+                            RecordPendingReconciliation(claimedJobId, leaseToken ?? "", "completed", pdfRes.Message ?? "Accepted by PDFium/spooler.");
                         }
                         return true;
                     }
@@ -227,9 +232,9 @@ public class AgentWorker
                     if (driverRes.Success)
                     {
                         Console.WriteLine($"[DRIVER_ACCEPTED] {driverRes.Message}");
-                        if (!await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "completed", driverRes.Message))
+                        if (!await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "completed", driverRes.Message ?? "Accepted by driver/spooler."))
                         {
-                            Console.WriteLine($"[RECONCILE_NEEDED] Job {claimedJobId} accepted by driver/spooler but completion ack failed. Will NOT retry.");
+                            RecordPendingReconciliation(claimedJobId, leaseToken ?? "", "completed", driverRes.Message ?? "Accepted by driver/spooler.");
                         }
                         return true;
                     }
@@ -290,6 +295,146 @@ public class AgentWorker
         }
     }
 
+    private async Task<bool> AuthorizeSpoolingAsync(string jobId, string leaseToken, string message)
+    {
+        try
+        {
+            var statusUpdate = new
+            {
+                jobId,
+                agentId = _config.AgentId,
+                leaseToken,
+                status = "spooling",
+                statusMessage = message
+            };
+
+            var content = new StringContent(JsonSerializer.Serialize(statusUpdate), Encoding.UTF8, "application/json");
+            var response = await _httpClient.PostAsync("/api/agent/status", content);
+            if (!response.IsSuccessStatusCode)
+            {
+                Console.WriteLine($"[STATUS_REJECTED] Server rejected 'spooling' for job {jobId}: HTTP {(int)response.StatusCode}");
+                return false;
+            }
+
+            string rawBody = await response.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(rawBody);
+            var root = doc.RootElement;
+
+            bool success = root.TryGetProperty("success", out var sProp) && sProp.ValueKind == JsonValueKind.True;
+            bool authorized = root.TryGetProperty("authorized", out var aProp) && aProp.ValueKind == JsonValueKind.True;
+            bool replayed = root.TryGetProperty("replayed", out var rProp) && rProp.ValueKind == JsonValueKind.True;
+            string? ackJobId = root.TryGetProperty("jobId", out var jProp) ? jProp.GetString() : null;
+            string? ackStatus = root.TryGetProperty("status", out var stProp) ? stProp.GetString() : null;
+
+            if (!success || !authorized || replayed || ackJobId != jobId || ackStatus != "spooling")
+            {
+                Console.WriteLine($"[ABORT_HANDOFF] Invalid or replayed spooling authorization payload for job {jobId} (success={success}, authorized={authorized}, replayed={replayed}).");
+                return false;
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[STATUS_ERROR] Failed to authorize 'spooling' for job {jobId}: {ex.Message}");
+            return false;
+        }
+    }
+
+    private void RecordPendingReconciliation(string jobId, string leaseToken, string outcome, string statusMessage)
+    {
+        try
+        {
+            Console.WriteLine($"[RECONCILE_NEEDED] Job {jobId} handed to spooler but completion ack failed. Persisting durable reconciliation record.");
+            var dir = Path.GetDirectoryName(_reconciliationPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+            var records = LoadPendingReconciliations();
+            if (!records.Any(r => r.JobId == jobId))
+            {
+                records.Add(new PendingReconciliationRecord
+                {
+                    JobId = jobId,
+                    AgentId = _config.AgentId,
+                    LeaseToken = leaseToken,
+                    Outcome = outcome,
+                    StatusMessage = statusMessage,
+                    RecordedAtUtc = DateTime.UtcNow.ToString("o")
+                });
+                SavePendingReconciliations(records);
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[RECONCILE_WRITE_ERROR] Failed to persist pending reconciliation for job {jobId}: {ex.Message}");
+        }
+    }
+
+    public async Task ReconcilePendingOutcomesAsync()
+    {
+        var records = LoadPendingReconciliations();
+        if (records.Count == 0) return;
+
+        var remaining = new List<PendingReconciliationRecord>();
+        foreach (var rec in records)
+        {
+            try
+            {
+                var payload = new
+                {
+                    jobId = rec.JobId,
+                    agentId = rec.AgentId,
+                    leaseToken = rec.LeaseToken,
+                    outcome = rec.Outcome,
+                    statusMessage = rec.StatusMessage
+                };
+                var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+                var response = await _httpClient.PostAsync("/api/agent/reconcile", content);
+                int code = (int)response.StatusCode;
+                if (response.IsSuccessStatusCode || code == 404 || code == 409)
+                {
+                    Console.WriteLine($"[RECONCILE_OK] Resolved pending outcome for job {rec.JobId} (HTTP {code}).");
+                }
+                else
+                {
+                    remaining.Add(rec);
+                }
+            }
+            catch
+            {
+                remaining.Add(rec);
+            }
+        }
+
+        SavePendingReconciliations(remaining);
+    }
+
+    private List<PendingReconciliationRecord> LoadPendingReconciliations()
+    {
+        if (!File.Exists(_reconciliationPath)) return new List<PendingReconciliationRecord>();
+        try
+        {
+            var json = File.ReadAllText(_reconciliationPath);
+            return JsonSerializer.Deserialize<List<PendingReconciliationRecord>>(json) ?? new List<PendingReconciliationRecord>();
+        }
+        catch
+        {
+            return new List<PendingReconciliationRecord>();
+        }
+    }
+
+    private void SavePendingReconciliations(List<PendingReconciliationRecord> records)
+    {
+        if (records.Count == 0)
+        {
+            if (File.Exists(_reconciliationPath)) File.Delete(_reconciliationPath);
+            return;
+        }
+        var tmp = _reconciliationPath + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(records));
+        File.Move(tmp, _reconciliationPath, overwrite: true);
+    }
+
     private async Task<bool> UpdateStatusAsync(string jobId, string leaseToken, string status, string message)
     {
         try
@@ -318,4 +463,14 @@ public class AgentWorker
             return false;
         }
     }
+}
+
+public class PendingReconciliationRecord
+{
+    public string JobId { get; set; } = string.Empty;
+    public string AgentId { get; set; } = string.Empty;
+    public string LeaseToken { get; set; } = string.Empty;
+    public string Outcome { get; set; } = "completed";
+    public string StatusMessage { get; set; } = string.Empty;
+    public string RecordedAtUtc { get; set; } = string.Empty;
 }

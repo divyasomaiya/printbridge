@@ -354,6 +354,67 @@ public class AgentTests
 
             Assert.True(ok);
             Assert.Single(mockSpooler.DriverJobs); // Handed off exactly once; never retried
+            Assert.True(File.Exists(worker.ReconciliationPath)); // Durable record persisted
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
+        }
+    }
+
+    [Fact]
+    public async Task AgentWorker_AbortsWhenSpoolingResponseIsReplayOrMalformedJson()
+    {
+        foreach (var mode in new[] { "replay", "malformed" })
+        {
+            var tempRoot = Path.Combine(Path.GetTempPath(), "pb_replay_" + Guid.NewGuid());
+            try
+            {
+                var mockSpooler = new MockSpooler();
+                var mockHandler = new MockHttpMessageHandler { RejectSpoolingMode = mode };
+                var httpClient = new HttpClient(mockHandler) { BaseAddress = new Uri("http://mock-api.local") };
+                var config = new AgentConfig("http://mock-api.local", "test-key", "pc4", "MockPrinter", tempRoot, 1, false, true);
+
+                var worker = new AgentWorker(config, mockSpooler, httpClient);
+                bool ok = await worker.ProcessNextJobAsync();
+
+                Assert.False(ok);
+                Assert.Empty(mockSpooler.DriverJobs);
+            }
+            finally
+            {
+                if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task AgentWorker_PersistsAndReconcilesUnresolvedOutcomeAcrossRestart()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "pb_reconcile_" + Guid.NewGuid());
+        try
+        {
+            var mockSpooler = new MockSpooler();
+            var handler1 = new MockHttpMessageHandler { FailCompletedStatus = true };
+            var client1 = new HttpClient(handler1) { BaseAddress = new Uri("http://mock-api.local") };
+            var config = new AgentConfig("http://mock-api.local", "test-key", "pc4", "MockPrinter", tempRoot, 1, false, true);
+
+            // First run: handoff succeeds, completion ack fails -> durable file written
+            var worker1 = new AgentWorker(config, mockSpooler, client1);
+            bool ok1 = await worker1.ProcessNextJobAsync();
+            Assert.True(ok1);
+            Assert.Single(mockSpooler.DriverJobs);
+            Assert.True(File.Exists(worker1.ReconciliationPath));
+
+            // Simulated restart: new AgentWorker instance reconciles without re-printing
+            var handler2 = new MockHttpMessageHandler { NoClaim = true };
+            var client2 = new HttpClient(handler2) { BaseAddress = new Uri("http://mock-api.local") };
+            var worker2 = new AgentWorker(config, mockSpooler, client2);
+            await worker2.ProcessNextJobAsync();
+
+            Assert.Single(mockSpooler.DriverJobs); // Still only 1 physical/mock handoff
+            Assert.Contains("job_test_001", handler2.ReconciledJobs);
+            Assert.False(File.Exists(worker2.ReconciliationPath)); // Cleared after server confirmed reconciliation
         }
         finally
         {
@@ -424,11 +485,20 @@ public class MockHttpMessageHandler : HttpMessageHandler
     public bool FailCompletedStatus { get; set; }
     public string? LastReportedStatus { get; private set; }
     public string? LastReportedMessage { get; private set; }
+    public bool NoClaim { get; set; } = false;
+    public List<string> ReconciledJobs { get; } = new();
 
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         if (request.RequestUri?.AbsolutePath == "/api/agent/claim")
         {
+            if (NoClaim)
+            {
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"job\":null}", Encoding.UTF8, "application/json")
+                });
+            }
             var dlUrl = ProvideDownloadUrl ? "/api/agent/jobs/job_test_001/download?leaseToken=lease_token_123" : "";
             var json = $$"""
             {
@@ -466,11 +536,24 @@ public class MockHttpMessageHandler : HttpMessageHandler
             });
         }
 
+        if (request.RequestUri?.AbsolutePath == "/api/agent/reconcile")
+        {
+            var body = request.Content?.ReadAsStringAsync().Result ?? "";
+            using var doc = System.Text.Json.JsonDocument.Parse(body);
+            string jid = doc.RootElement.TryGetProperty("jobId", out var j) ? (j.GetString() ?? "") : "";
+            ReconciledJobs.Add(jid);
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"success\":true,\"reconciled\":true}", Encoding.UTF8, "application/json")
+            });
+        }
+
         if (request.RequestUri?.AbsolutePath == "/api/agent/status")
         {
             var body = request.Content?.ReadAsStringAsync().Result ?? "";
             using var doc = System.Text.Json.JsonDocument.Parse(body);
             string? statusVal = null;
+            string jobIdVal = doc.RootElement.TryGetProperty("jobId", out var j) ? (j.GetString() ?? "job_test_001") : "job_test_001";
             if (doc.RootElement.TryGetProperty("status", out var s))
             {
                 statusVal = s.GetString();
@@ -494,6 +577,20 @@ public class MockHttpMessageHandler : HttpMessageHandler
                         Content = new StringContent("{\"error\":\"Lease mismatch\"}", Encoding.UTF8, "application/json")
                     });
                 }
+                if (RejectSpoolingMode == "replay")
+                {
+                    return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                    {
+                        Content = new StringContent($"{{\"success\":true,\"authorized\":false,\"replayed\":true,\"jobId\":\"{jobIdVal}\",\"status\":\"spooling\"}}", Encoding.UTF8, "application/json")
+                    });
+                }
+                if (RejectSpoolingMode == "malformed")
+                {
+                    return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("{\"unexpected\":true}", Encoding.UTF8, "application/json")
+                    });
+                }
             }
 
             if (statusVal == "completed" && FailCompletedStatus)
@@ -506,7 +603,7 @@ public class MockHttpMessageHandler : HttpMessageHandler
 
             return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
-                Content = new StringContent("{\"success\":true}", Encoding.UTF8, "application/json")
+                Content = new StringContent($"{{\"success\":true,\"authorized\":true,\"replayed\":false,\"jobId\":\"{jobIdVal}\",\"status\":\"{statusVal}\"}}", Encoding.UTF8, "application/json")
             });
         }
 
