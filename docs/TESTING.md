@@ -17,13 +17,14 @@ node --test tests/**/*.test.js
 dotnet test apps/windows-agent/PrintBridgeAgent.Tests/PrintBridgeAgent.Tests.csproj
 ```
 
-## Current Test Counts (Real Print Preview)
-- **Node.js / TypeScript**: **38 passed, 0 failed** (`tests/api/api.test.js`, `tests/e2e/e2e.test.js`, `tests/preview/pdf-composer.test.js`, `tests/renderers/renderers.test.js`, `tests/shared/shared.test.js`)
-- **.NET xUnit**: **8 passed, 0 failed** (`apps/windows-agent/PrintBridgeAgent.Tests/PrintBridgeAgent.Tests.csproj`)
+## Current Test Counts (Phase 4.7)
+- **Node.js / TypeScript**: **43 passed, 0 failed** (`tests/api/api.test.js`, `tests/e2e/e2e.test.js`, `tests/preview/pdf-composer.test.js`, `tests/renderers/renderers.test.js`, `tests/shared/shared.test.js`)
+- **.NET xUnit**: **15 passed, 0 failed** (`apps/windows-agent/PrintBridgeAgent.Tests/PrintBridgeAgent.Tests.csproj`)
 
 ## Continuous Integration
 - `.github/workflows/ci-node.yml`: Runs TypeScript builds and Node.js tests on `ubuntu-latest`.
-- `.github/workflows/build-windows.yml`: Restores, tests, and publishes self-contained `PrintBridgeAgent.exe` (`win-x64`) on `windows-latest`.
+- `.github/workflows/build-windows.yml`: Restores, tests, publishes self-contained `PrintBridgeAgent.exe` (with native libs) and `PrintBridgeTray.exe`, packages `PrintBridge-win-x64-portable.zip`, verifies `--diagnose` on standalone & extracted portable artifacts, tests silent Inno Setup install/service/uninstall lifecycle, and generates/verifies `SHA256SUMS.txt` on `windows-latest`.
+- `.github/workflows/build-android.yml`: Builds the HTTPS-only Android test APK (`PrintBridge-android-test-apk`).
 
 ## Format & Print Setting Status
 | Area | Status |
@@ -31,6 +32,7 @@ dotnet test apps/windows-agent/PrintBridgeAgent.Tests/PrintBridgeAgent.Tests.csp
 | Shared validators (`copies`, color, duplex, paper size, page range, magic bytes) | Implemented & unit tested |
 | Renderers (Text, PDF, Image, Office, HTML) | Modular adapters; Office requires external engine in non-dry-run |
 | Cloudflare Access RS256/JWKS auth | Implemented & regression tested with mocked JWKS |
-| Windows `FileSandbox` & `MockSpooler` | Implemented & tested on Linux/Windows |
-| Windows `printto` driver bridge | Implemented; **hardware-untested** |
-| Physical printing on HP LaserJet M1136 MFP | **UNTESTED** |
+| Staff RBAC, PBKDF2, session `tokenVersion` revocation, retention cleanup | Implemented & regression tested |
+| Duplicate-print prevention (`spooling` ack gate, atomic/idempotent D1 transition) | Implemented & regression tested (.NET + Node.js) |
+| Windows `FileSandbox`, `MockSpooler`, `SecureConfigStore` ACLs, `PdfiumDocumentPrinter` | Implemented & tested (offscreen PDFium + Windows CI ACLs) |
+| Physical printing on HP LaserJet M1136 MFP | **UNTESTED** (requires Stage 1 + Stage 2 owner approval) |

@@ -28,13 +28,14 @@ jobs:
       - name: Run Windows Agent Tests
         run: dotnet test apps/windows-agent/PrintBridgeAgent.Tests/PrintBridgeAgent.Tests.csproj --no-restore --verbosity normal
 
-      - name: Publish PrintBridgeAgent (win-x64 single-file)
+      - name: Publish PrintBridgeAgent (win-x64 single-file with native libs)
         run: |
           dotnet publish apps/windows-agent/PrintBridgeAgent/PrintBridgeAgent.csproj `
             -c Release `
             -r win-x64 `
             --self-contained true `
             -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
             -o apps/windows-agent/dist
 
       - name: Publish PrintBridgeTray (win-x64 single-file)
@@ -46,24 +47,61 @@ jobs:
             -p:PublishSingleFile=true `
             -o apps/windows-agent/dist-tray
 
-      - name: Package Portable ZIP
+      - name: Package Portable ZIP (with all dependencies)
         run: |
           New-Item -ItemType Directory -Force -Path apps/windows-agent/portable | Out-Null
-          Copy-Item apps/windows-agent/dist/PrintBridgeAgent.exe apps/windows-agent/portable/
-          Copy-Item apps/windows-agent/dist-tray/PrintBridgeTray.exe apps/windows-agent/portable/
-          Copy-Item apps/windows-agent/install-printbridge.ps1 apps/windows-agent/portable/
+          Copy-Item -Path apps/windows-agent/dist/* -Destination apps/windows-agent/portable/ -Recurse -Force
+          Copy-Item -Path apps/windows-agent/dist-tray/PrintBridgeTray.exe -Destination apps/windows-agent/portable/ -Force
+          Copy-Item -Path apps/windows-agent/install-printbridge.ps1 -Destination apps/windows-agent/portable/ -Force
           Compress-Archive -Path apps/windows-agent/portable/* -DestinationPath apps/windows-agent/PrintBridge-win-x64-portable.zip -Force
+
+      - name: Verify Standalone & Extracted Portable Artifacts (--diagnose)
+        run: |
+          & apps/windows-agent/dist/PrintBridgeAgent.exe --diagnose
+          $extractDir = Join-Path $env:RUNNER_TEMP "pb-portable-verify"
+          if (Test-Path $extractDir) { Remove-Item $extractDir -Recurse -Force }
+          Expand-Archive -Path apps/windows-agent/PrintBridge-win-x64-portable.zip -DestinationPath $extractDir -Force
+          if (-not (Test-Path (Join-Path $extractDir "PrintBridgeAgent.exe"))) { throw "Missing PrintBridgeAgent.exe in portable ZIP" }
+          if (-not (Test-Path (Join-Path $extractDir "PrintBridgeTray.exe"))) { throw "Missing PrintBridgeTray.exe in portable ZIP" }
+          & (Join-Path $extractDir "PrintBridgeAgent.exe") --diagnose
 
       - name: Compile Inno Setup One-Click Installer
         run: |
           choco install innosetup -y --no-progress
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" apps/windows-agent/installer/PrintBridgeSetup.iss
 
-      - name: Generate Release Checksums and Source ZIP
+      - name: Verify Installer Lifecycle (Install, Diagnose, Service Check, Uninstall)
         run: |
-          Get-FileHash apps/windows-agent/dist/PrintBridgeAgent.exe, apps/windows-agent/PrintBridge-win-x64-portable.zip, apps/windows-agent/dist-installer/PrintBridgeSetup-win-x64.exe -Algorithm SHA256 |
-            Format-Table -AutoSize | Out-String -Width 4096 | Set-Content apps/windows-agent/SHA256SUMS.txt
+          $installDir = Join-Path ${env:ProgramFiles} "PrintBridge"
+          & apps/windows-agent/dist-installer/PrintBridgeSetup-win-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="$env:RUNNER_TEMP\pb-install.log"
+          if (-not (Test-Path (Join-Path $installDir "PrintBridgeAgent.exe"))) { throw "Installer did not place PrintBridgeAgent.exe" }
+          if (-not (Test-Path (Join-Path $installDir "PrintBridgeTray.exe"))) { throw "Installer did not place PrintBridgeTray.exe" }
+          & (Join-Path $installDir "PrintBridgeAgent.exe") --diagnose
+          $svc = sc.exe query PrintBridgeGateway | Out-String
+          Write-Host $svc
+          if ($svc -notmatch "PrintBridgeGateway") { throw "PrintBridgeGateway service was not registered" }
+          $uninstaller = Join-Path $installDir "unins000.exe"
+          if (-not (Test-Path $uninstaller)) { throw "Uninstaller missing" }
+          & $uninstaller /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+          Start-Sleep -Seconds 2
+          if (Test-Path (Join-Path $installDir "PrintBridgeAgent.exe")) { throw "Uninstaller left PrintBridgeAgent.exe behind" }
+
+      - name: Generate and Verify Release Checksums and Source ZIP
+        run: |
           git archive --format=zip --output=apps/windows-agent/PrintBridge-source-rc1.zip HEAD
+          $files = @(
+            "apps/windows-agent/dist/PrintBridgeAgent.exe",
+            "apps/windows-agent/PrintBridge-win-x64-portable.zip",
+            "apps/windows-agent/dist-installer/PrintBridgeSetup-win-x64.exe",
+            "apps/windows-agent/PrintBridge-source-rc1.zip"
+          )
+          $hashes = Get-FileHash -Path $files -Algorithm SHA256
+          $hashes | Format-Table -AutoSize | Out-String -Width 4096 | Set-Content apps/windows-agent/SHA256SUMS.txt
+          Get-Content apps/windows-agent/SHA256SUMS.txt
+          foreach ($h in $hashes) {
+            $recheck = (Get-FileHash -Path $h.Path -Algorithm SHA256).Hash
+            if ($recheck -ne $h.Hash) { throw "Checksum mismatch for $($h.Path)" }
+          }
 
       - name: Upload Windows Agent standalone artifact
         uses: actions/upload-artifact@v4

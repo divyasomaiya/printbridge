@@ -17,11 +17,14 @@
 - **[FIXED — Phase 2]** `getAdminQueue()` ignored `tenantId` in D1 mode. Now filters `WHERE tenant_id = ?`.
 - **[FIXED — Phase 2]** `validatePrintSettings()` accepted non-integer / `NaN` `copies`. Now enforces `Number.isInteger(settings.copies)`.
 - **[FIXED — Phase 2]** Non-constant-time comparison for secrets/HMACs. Added `timingSafeEqual()`.
+- **[FIXED — Phase 4.3 & 4.7]** Production CORS now honors `ALLOWED_ORIGINS` (failing closed instead of `*`), and guest printing is disabled by default in production unless `GUEST_PRINTING_ENABLED=true`.
+- **[FIXED — Phase 4.7]** `AgentWorker` now requires positive HTTP 2xx `spooling` ack before handoff; `updateJobStatus` enforces atomic D1 state/lease transitions (`409` on race).
+- **[FIXED — Phase 4.7]** `SecureConfigStore` fails closed if `%PROGRAMDATA%\PrintBridge` Admin/SYSTEM ACLs cannot be applied or verified.
+- **[FIXED — Phase 4.7]** `verifySessionToken` now enforces staff `tokenVersion` and `isActive` so revoked/deactivated staff tokens immediately return `401`.
 
 ## Pending / Operational Security Controls (Cloudflare Dashboard)
 - **Distributed Rate Limiting (Free Tier)**: Configure a Cloudflare WAF Rate Limiting rule on `/api/jobs` and `/api/admin/login` (in-memory counters do not work across Worker instances).
 - **Turnstile Bot Protection (Optional, Free Tier)**: Code hook added (`TURNSTILE_SECRET_KEY`). Owner must create a Turnstile widget and set the secret + add widget to `apps/web/public/index.html` if desired.
-- **CORS Origin Restriction**: `Access-Control-Allow-Origin: '*'` is currently permissive; restrict to the deployed origin before production.
 - **Admin Login Brute-Force Protection**: Rely on Cloudflare WAF rate limiting on `/api/admin/login` and strong `ADMIN_PASSWORD`.
 
 ## Windows Agent & Document Safety Audit

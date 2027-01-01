@@ -295,13 +295,14 @@ export class PrintBridgeApi {
   /**
    * Generates a signed, short-lived session token (valid for 8 hours).
    */
-  async createSessionToken(userId: string, email: string, isAdmin = false): Promise<string> {
+  async createSessionToken(userId: string, email: string, isAdmin = false, tokenVersion?: number): Promise<string> {
     const signingKey = this.adminPassword || this.employeeAuthSecret;
     if (!signingKey) {
       throw new Error('Server authentication configuration missing: ADMIN_PASSWORD or EMPLOYEE_AUTH_SECRET must be configured.');
     }
     const expiry = Date.now() + 8 * 3600 * 1000;
-    const payload = `${userId}:${email}:${expiry}:${this.defaultTenantId}:${isAdmin ? 'admin' : 'emp'}`;
+    const basePayload = `${userId}:${email}:${expiry}:${this.defaultTenantId}:${isAdmin ? 'admin' : 'emp'}`;
+    const payload = tokenVersion !== undefined ? `${basePayload}:${tokenVersion}` : basePayload;
     const sig = await signHmacSha256(signingKey, payload);
     const tokenPayload = btoa(payload).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     return `sess.${tokenPayload}.${sig}`;
@@ -334,10 +335,27 @@ export class PrintBridgeApi {
       throw new Error('Invalid session token signature.');
     }
 
-    const [userId, email, expiryStr, tenantId, role] = decodedPayload.split(':');
+    const [userId, email, expiryStr, tenantId, role, tokenVersionStr] = decodedPayload.split(':');
     const expiry = parseInt(expiryStr, 10);
     if (Date.now() > expiry) {
       throw new Error('Session token has expired.');
+    }
+
+    if (tokenVersionStr !== undefined) {
+      const tokenVersion = parseInt(tokenVersionStr, 10);
+      if (this.db) {
+        const row: any = await this.db.prepare(
+          'SELECT token_version, is_active FROM staff_users WHERE staff_id = ? AND tenant_id = ?'
+        ).bind(userId, tenantId || this.defaultTenantId).first();
+        if (!row || !row.is_active || Number(row.token_version) !== tokenVersion) {
+          throw new Error('Session has been revoked or account deactivated.');
+        }
+      } else {
+        const rec = Array.from(this.staffUsers.values()).find(u => u.staffId === userId);
+        if (!rec || !rec.isActive || rec.tokenVersion !== tokenVersion) {
+          throw new Error('Session has been revoked or account deactivated.');
+        }
+      }
     }
 
     return {
@@ -953,7 +971,11 @@ export class PrintBridgeApi {
 
     const validNextStates = ALLOWED_STATUS_TRANSITIONS[job.status] || [];
     if (!validNextStates.includes(req.status)) {
-      return { success: false, error: `Invalid state transition from '${job.status}' to '${req.status}'.`, statusCode: 400 };
+      // Idempotent replay: if already in the requested status by the same agent, acknowledge without re-printing
+      if (job.status === req.status && job.claimedByAgentId === req.agentId) {
+        return { success: true };
+      }
+      return { success: false, error: `Invalid state transition from '${job.status}' to '${req.status}'.`, statusCode: 409 };
     }
 
     const now = Date.now();
@@ -979,11 +1001,15 @@ export class PrintBridgeApi {
     const completedAt = req.status === 'completed' ? now : null;
 
     if (this.db) {
-      await this.db.prepare(`
+      const upd = await this.db.prepare(`
         UPDATE print_jobs
         SET status = ?, status_message = ?, updated_at = ?, completed_at = ?
-        WHERE id = ?
-      `).bind(req.status, req.statusMessage ?? null, now, completedAt, req.jobId).run();
+        WHERE id = ? AND status = ? AND lease_token = ?
+      `).bind(req.status, req.statusMessage ?? null, now, completedAt, req.jobId, job.status, candidateHash).run();
+      const changed = upd?.meta?.changes ?? upd?.changes ?? 0;
+      if (changed === 0) {
+        return { success: false, error: 'Atomic state transition failed: job state or lease changed concurrently.', statusCode: 409 };
+      }
     } else {
       job.status = req.status;
       job.statusMessage = req.statusMessage;
@@ -1207,7 +1233,7 @@ export class PrintBridgeApi {
     }
 
     const isAdmin = record.role === 'admin' || record.role === 'super_admin';
-    const token = await this.createSessionToken(record.staffId, record.email, isAdmin);
+    const token = await this.createSessionToken(record.staffId, record.email, isAdmin, record.tokenVersion);
     return {
       success: true,
       token,

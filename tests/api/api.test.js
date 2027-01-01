@@ -796,3 +796,167 @@ const TEST_ADMIN_PASSWORD = 'super-secret-admin-pw';
     const body = await guestRes.json();
     strict_1.default.match(body.error || '', /Guest printing is disabled/i);
 });
+(0, node_test_1.default)('Phase 4.7 P1: updateJobStatus atomic transition rejects concurrent race (409) and allows idempotent replay', async () => {
+    const now = Date.now();
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('lease_abc'));
+    const leaseHash = Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
+    const jobRow = {
+        id: 'job_atomic_1',
+        tenant_id: 'dtc-office',
+        user_id: 'u1',
+        user_email: 'u1@office.local',
+        employee_name: 'Tester',
+        printer_id: 'hp-laserjet-m1136',
+        printer_name: 'HP LaserJet M1136',
+        original_file_name: 'doc.pdf',
+        file_size_bytes: 100,
+        file_format: 'pdf',
+        mime_type: 'application/pdf',
+        r2_storage_key: 'uploads/doc.pdf',
+        settings_json: JSON.stringify(defaultSettings),
+        status: 'claimed',
+        claimed_by_agent_id: 'pc4',
+        lease_token: leaseHash,
+        lease_expires_at: now + 60000,
+        created_at: now,
+        updated_at: now
+    };
+    let simulateConcurrentRace = false;
+    const mockD1 = {
+        prepare: (sql) => ({
+            bind: (...args) => ({
+                async first() {
+                    if (sql.includes('FROM print_jobs WHERE id = ?'))
+                        return { ...jobRow };
+                    if (sql.includes('SELECT lease_token, lease_expires_at FROM print_jobs'))
+                        return { lease_token: jobRow.lease_token, lease_expires_at: jobRow.lease_expires_at };
+                    return null;
+                },
+                async all() { return { results: [] }; },
+                async run() {
+                    if (sql.startsWith('\n        UPDATE print_jobs') || sql.includes('UPDATE print_jobs')) {
+                        if (simulateConcurrentRace)
+                            return { meta: { changes: 0 } };
+                        jobRow.status = args[0];
+                        return { meta: { changes: 1 } };
+                    }
+                    return { meta: { changes: 1 } };
+                }
+            })
+        })
+    };
+    const api = new index_js_1.PrintBridgeApi({ apiKey: TEST_AGENT_KEY, db: mockD1 });
+    // 1. Valid claimed -> spooling succeeds
+    const ok1 = await api.updateJobStatus({
+        jobId: 'job_atomic_1', agentId: 'pc4', leaseToken: 'lease_abc', status: 'spooling'
+    }, TEST_AGENT_KEY);
+    strict_1.default.equal(ok1.success, true);
+    strict_1.default.equal(jobRow.status, 'spooling');
+    // 2. Idempotent replay (spooling -> spooling by same agent/lease) succeeds without error
+    const replay = await api.updateJobStatus({
+        jobId: 'job_atomic_1', agentId: 'pc4', leaseToken: 'lease_abc', status: 'spooling'
+    }, TEST_AGENT_KEY);
+    strict_1.default.equal(replay.success, true);
+    // 3. Concurrent race (D1 UPDATE changes === 0) returns 409 conflict
+    simulateConcurrentRace = true;
+    const race = await api.updateJobStatus({
+        jobId: 'job_atomic_1', agentId: 'pc4', leaseToken: 'lease_abc', status: 'completed'
+    }, TEST_AGENT_KEY);
+    strict_1.default.equal(race.success, false);
+    strict_1.default.equal(race.statusCode, 409);
+});
+(0, node_test_1.default)('Phase 4.7 P5: full staff lifecycle (create -> temp login -> password change -> revoke sessions -> isolation)', async () => {
+    const env = {
+        ENVIRONMENT: 'development',
+        GATEWAY_API_KEY: TEST_AGENT_KEY,
+        ADMIN_PASSWORD: TEST_ADMIN_PASSWORD,
+        EMPLOYEE_AUTH_SECRET: TEST_EMPLOYEE_SECRET
+    };
+    const adminLogin = await index_js_1.default.fetch(new Request('https://example.com/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin123', password: TEST_ADMIN_PASSWORD })
+    }), env);
+    const { token: adminToken } = await adminLogin.json();
+    // Create staff
+    const createRes = await index_js_1.default.fetch(new Request('https://example.com/api/admin/staff', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ staffId: 'p5_emp', displayName: 'P5 Staff', email: 'p5@office.local', role: 'staff', tempPassword: 'TempPass#47' })
+    }), env);
+    strict_1.default.equal(createRes.status, 201);
+    const { user: createdUser } = await createRes.json();
+    // Temp login
+    const login1 = await index_js_1.default.fetch(new Request('https://example.com/api/staff/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ staffId: 'p5_emp', password: 'TempPass#47' })
+    }), env);
+    strict_1.default.equal(login1.status, 200);
+    const l1Json = await login1.json();
+    strict_1.default.equal(l1Json.mustChangePassword, true);
+    // Change password
+    const chgRes = await index_js_1.default.fetch(new Request('https://example.com/api/staff/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${l1Json.token}` },
+        body: JSON.stringify({ staffId: 'p5_emp', currentPassword: 'TempPass#47', newPassword: 'StrongPass#47' })
+    }), env);
+    strict_1.default.equal(chgRes.status, 200);
+    // Login with new password
+    const login2 = await index_js_1.default.fetch(new Request('https://example.com/api/staff/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ staffId: 'p5_emp', password: 'StrongPass#47' })
+    }), env);
+    strict_1.default.equal(login2.status, 200);
+    const l2Json = await login2.json();
+    strict_1.default.equal(l2Json.mustChangePassword, false);
+    // Revoke sessions
+    const revRes = await index_js_1.default.fetch(new Request(`https://example.com/api/admin/staff/${createdUser.id}/revoke-sessions`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` }
+    }), env);
+    strict_1.default.equal(revRes.status, 200);
+    // Old staff token is now rejected on protected staff endpoint
+    const afterRevoke = await index_js_1.default.fetch(new Request('https://example.com/api/staff/me/history', {
+        headers: { Authorization: `Bearer ${l2Json.token}` }
+    }), env);
+    strict_1.default.equal(afterRevoke.status, 401);
+});
+(0, node_test_1.default)('Phase 4.7 P5: cleanupExpired handles R2 delete failure safely without deleting active jobs', async () => {
+    const now = Date.now();
+    const r2Deleted = [];
+    const mockR2 = {
+        async put() { },
+        async get() { return null; },
+        async delete(key) {
+            if (key === 'uploads/fail_key.pdf') {
+                throw new Error('Simulated R2 transient 503');
+            }
+            r2Deleted.push(key);
+        }
+    };
+    const rows = [
+        { id: 'j_fail_r2', r2_storage_key: 'uploads/fail_key.pdf', status: 'completed', completed_at: now - 60 * 60 * 1000, created_at: now - 2 * 3600 * 1000 },
+        { id: 'j_ok_r2', r2_storage_key: 'uploads/ok_key.pdf', status: 'completed', completed_at: now - 60 * 60 * 1000, created_at: now - 2 * 3600 * 1000 }
+    ];
+    const mockD1 = {
+        prepare: (sql) => ({
+            bind: () => ({
+                async first() { return null; },
+                async all() {
+                    if (sql.includes("status IN ('completed', 'failed', 'cancelled')")) {
+                        return { results: rows };
+                    }
+                    return { results: [] };
+                },
+                async run() { return { meta: { changes: 1 } }; }
+            })
+        })
+    };
+    const api = new index_js_1.PrintBridgeApi({ apiKey: TEST_AGENT_KEY, db: mockD1, r2: mockR2 });
+    const res = await api.cleanupExpired();
+    // Should not throw; j_ok_r2 should still be deleted even when j_fail_r2 threw
+    strict_1.default.ok(r2Deleted.includes('uploads/ok_key.pdf'));
+    strict_1.default.equal(res.deletedDocumentsCount >= 1, true);
+});

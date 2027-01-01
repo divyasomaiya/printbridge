@@ -2,6 +2,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Drawing.Printing;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using Docnet.Core;
 using Docnet.Core.Models;
 using PrintBridgeAgent.Models;
@@ -9,13 +10,45 @@ using PrintBridgeAgent.Spooler;
 
 namespace PrintBridgeAgent.Rendering;
 
+public record OffscreenRenderMetrics(int PageCount, int FirstPageWidthPx, int FirstPageHeightPx, int NonWhitePixels);
+
 /// <summary>
 /// Deterministic PDFium-based Windows GDI printer (Docnet.Core, MIT License).
-/// Renders the already-prepared PDF at 300 DPI without re-applying N-up, margins,
-/// or browser scaling, preserving barcode and text sharpness.
+/// Preserves prepared PDF aspect ratio and orientation without re-applying N-up,
+/// margins, or browser scaling.
 /// </summary>
 public class PdfiumDocumentPrinter : IDriverPrinter
 {
+    /// <summary>
+    /// Offscreen PDFium rasterization helper for automated CI fidelity verification
+    /// across A4, A5, Letter, portrait, landscape, mixed-orientation, and Unicode PDFs.
+    /// </summary>
+    public static OffscreenRenderMetrics RenderOffscreenForVerification(byte[] pdfBytes, int maxDimensionPx = 1200)
+    {
+        using var docReader = DocLib.Instance.GetDocReader(pdfBytes, new PageDimensions(maxDimensionPx, maxDimensionPx));
+        int pageCount = docReader.GetPageCount();
+        if (pageCount <= 0)
+        {
+            throw new InvalidOperationException("Prepared PDF contains zero pages.");
+        }
+
+        using var pageReader = docReader.GetPageReader(0);
+        byte[] bgra = pageReader.GetImage();
+        int width = pageReader.GetPageWidth();
+        int height = pageReader.GetPageHeight();
+
+        int nonWhite = 0;
+        for (int i = 0; i + 3 < bgra.Length; i += 4)
+        {
+            if (bgra[i] < 245 || bgra[i + 1] < 245 || bgra[i + 2] < 245)
+            {
+                nonWhite++;
+            }
+        }
+
+        return new OffscreenRenderMetrics(pageCount, width, height, nonWhite);
+    }
+
     public DriverPrintResult PrintDocumentViaDriver(
         string printerPath,
         string docName,
@@ -33,10 +66,17 @@ public class PdfiumDocumentPrinter : IDriverPrinter
             return new DriverPrintResult(false, false, $"PdfiumDocumentPrinter only handles PDF format (got '{format}').");
         }
 
+        return PrintWindowsGdi(printerPath, docName, filePath, settings);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static DriverPrintResult PrintWindowsGdi(string printerPath, string docName, string filePath, PrintSettings settings)
+    {
         try
         {
             byte[] pdfBytes = File.ReadAllBytes(filePath);
-            using var docReader = DocLib.Instance.GetDocReader(pdfBytes, new PageDimensions(2480, 3508)); // ~300 DPI A4 bounds
+            // Use generous 300-DPI square bounding box so Docnet preserves each page's true aspect ratio & orientation
+            using var docReader = DocLib.Instance.GetDocReader(pdfBytes, new PageDimensions(3508, 3508));
             int pageCount = docReader.GetPageCount();
             if (pageCount <= 0)
             {
@@ -50,6 +90,12 @@ public class PdfiumDocumentPrinter : IDriverPrinter
             printDoc.PrinterSettings.Copies = (short)Math.Clamp(settings.Copies, 1, 99);
             printDoc.PrinterSettings.Collate = settings.Collate;
             printDoc.OriginAtMargins = false;
+
+            printDoc.QueryPageSettings += (_, e) =>
+            {
+                using var pr = docReader.GetPageReader(currentPageIndex);
+                e.PageSettings.Landscape = pr.GetPageWidth() > pr.GetPageHeight();
+            };
 
             printDoc.PrintPage += (_, e) =>
             {
@@ -70,10 +116,16 @@ public class PdfiumDocumentPrinter : IDriverPrinter
                     bmp.UnlockBits(bmpData);
                 }
 
-                // Draw 1:1 into printable page bounds without double-cropping
+                // Aspect-ratio-preserving placement inside e.PageBounds (zero stretching or clipping)
                 if (e.Graphics != null)
                 {
-                    e.Graphics.DrawImage(bmp, e.PageBounds);
+                    var bounds = e.PageBounds;
+                    float scale = Math.Min((float)bounds.Width / width, (float)bounds.Height / height);
+                    float drawW = width * scale;
+                    float drawH = height * scale;
+                    float drawX = bounds.Left + (bounds.Width - drawW) / 2f;
+                    float drawY = bounds.Top + (bounds.Height - drawH) / 2f;
+                    e.Graphics.DrawImage(bmp, drawX, drawY, drawW, drawH);
                 }
 
                 currentPageIndex++;

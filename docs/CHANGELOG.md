@@ -1,5 +1,14 @@
 # Changelog — Print Bridge by DTC
 
+## Phase 4.7 (2027-01-01) — Release Hardening, Duplicate Prevention, PDFium Fidelity & CI Verification
+- **Duplicate Print Prevention (`AgentWorker.cs`, `apps/api/src/index.ts`)**: `UpdateStatusAsync` now returns `bool` checking HTTP 2xx; `AgentWorker` aborts any spooler/PDFium/driver handoff if the `spooling` server acknowledgement fails or times out; `updateJobStatus` in D1 uses atomic `WHERE id = ? AND status = ? AND lease_token = ?` (`409` on concurrent race) and idempotent replay; lost post-handoff `completed` acks log `[RECONCILE_NEEDED]` without retrying.
+- **Windows Credential & ACL Hardening (`SecureConfigStore.cs`)**: Removed silent exception swallowing in `ApplyAdminOnlyAcl`; now fails closed if ACLs cannot be applied or if `GetAccessControl()` permits `BuiltinUsersSid` or `WorldSid`.
+- **PDFium Print Fidelity (`PdfiumDocumentPrinter.cs`)**: Replaced fixed `2480x3508` + stretching `e.PageBounds` with `3508x3508` bounding box, `QueryPageSettings` per-page orientation, and aspect-ratio-preserving centered `DrawImage`; added `RenderOffscreenForVerification` and synthetic portrait/landscape offscreen PDFium test.
+- **Session Revocation Enforcement (`apps/api/src/index.ts`)**: `createSessionToken` / `verifySessionToken` now embed and validate staff `tokenVersion` and `isActive` against D1/memory so revoked staff tokens immediately return `401`.
+- **Complete Windows Packaging (`.github/workflows/build-windows.yml`)**: Enabled `IncludeNativeLibrariesForSelfExtract=true`, packaged all `dist/*` files into `PrintBridge-win-x64-portable.zip`, added `--diagnose` verification on extracted artifacts, added silent Inno Setup install/service/uninstall lifecycle verification, and automated `SHA256SUMS.txt` verification.
+- **Documentation**: Added nontechnical `docs/PC4_ACCEPTANCE_CHECKLIST.md` separating Stage 1 Mock Acceptance from Stage 2 Physical Printing Approval.
+- **Tests**: Node.js **43 passed, 0 failed**; .NET xUnit **15 passed, 0 failed**.
+
 ## Phase 4.6 (2027-01-01) — Deterministic PDFium Engine, ProgramData ACLs & Release Checksums
 - Integrated `Docnet.Core` (`2.6.0`, MIT, bundles native `pdfium.dll`) + `System.Drawing.Common` (`8.0.10`, MIT) into `PrintBridgeAgent` (`PdfiumDocumentPrinter.cs`) for 300 DPI Windows GDI printing without double-applying N-up, margins, or scaling.
 - Transitioned `AgentWorker` to `spooling` before PDFium/driver handoff so ambiguous spooler outcomes never blindly retry & double-print.

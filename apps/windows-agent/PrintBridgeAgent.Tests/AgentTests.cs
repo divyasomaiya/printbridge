@@ -309,11 +309,119 @@ public class AgentTests
         Assert.False(res.Success);
         Assert.False(res.PhysicalPrintConfirmed);
     }
+
+    [Fact]
+    public async Task AgentWorker_AbortsPrintWhenSpoolingAckRejectedOrNetworkFails()
+    {
+        foreach (var rejectMode in new[] { "409", "throw" })
+        {
+            var tempRoot = Path.Combine(Path.GetTempPath(), "pb_dup_guard_" + Guid.NewGuid());
+            try
+            {
+                var mockSpooler = new MockSpooler();
+                var mockHandler = new MockHttpMessageHandler { RejectSpoolingMode = rejectMode };
+                var httpClient = new HttpClient(mockHandler) { BaseAddress = new Uri("http://mock-api.local") };
+                var config = new AgentConfig("http://mock-api.local", "test-key", "pc4", "MockPrinter", tempRoot, 1, false, true);
+
+                var worker = new AgentWorker(config, mockSpooler, httpClient);
+                bool ok = await worker.ProcessNextJobAsync();
+
+                Assert.False(ok);
+                // CRITICAL: Neither spooler nor driver may EVER be called if server did not ack 'spooling'
+                Assert.Empty(mockSpooler.SpooledJobs);
+                Assert.Empty(mockSpooler.DriverJobs);
+            }
+            finally
+            {
+                if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task AgentWorker_LostCompletionAckDoesNotRetryPrint()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "pb_lost_ack_" + Guid.NewGuid());
+        try
+        {
+            var mockSpooler = new MockSpooler();
+            var mockHandler = new MockHttpMessageHandler { FailCompletedStatus = true };
+            var httpClient = new HttpClient(mockHandler) { BaseAddress = new Uri("http://mock-api.local") };
+            var config = new AgentConfig("http://mock-api.local", "test-key", "pc4", "MockPrinter", tempRoot, 1, false, true);
+
+            var worker = new AgentWorker(config, mockSpooler, httpClient);
+            bool ok = await worker.ProcessNextJobAsync();
+
+            Assert.True(ok);
+            Assert.Single(mockSpooler.DriverJobs); // Handed off exactly once; never retried
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
+        }
+    }
+
+    [Fact]
+    public void SecureConfigStore_WindowsAclExcludesOrdinaryUsers()
+    {
+        if (!System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows))
+        {
+            return; // Windows-only ACL check (executed on Windows CI runner)
+        }
+        var tempDir = Path.Combine(Path.GetTempPath(), "pb_acl_test_" + Guid.NewGuid());
+        try
+        {
+            var store = new SecureConfigStore(tempDir, useLocalMachine: true);
+            store.Save(new SavedAgentSettings("https://print-bridge-api-staging.yapxyz19.workers.dev", "gw-ci", "MockPrinter", true, true, 5, false), "ci-secret-123");
+            var (_, loadedKey) = store.Load();
+            Assert.Equal("ci-secret-123", loadedKey);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void PdfiumDocumentPrinter_RendersSyntheticPortraitAndLandscapeOffscreen()
+    {
+        byte[] portraitPdf = BuildMinimalVectorPdf(595, 842);
+        var p = PrintBridgeAgent.Rendering.PdfiumDocumentPrinter.RenderOffscreenForVerification(portraitPdf, 600);
+        Assert.Equal(1, p.PageCount);
+        Assert.True(p.FirstPageHeightPx > p.FirstPageWidthPx);
+        Assert.True(p.NonWhitePixels > 0);
+
+        byte[] landscapePdf = BuildMinimalVectorPdf(842, 595);
+        var l = PrintBridgeAgent.Rendering.PdfiumDocumentPrinter.RenderOffscreenForVerification(landscapePdf, 600);
+        Assert.Equal(1, l.PageCount);
+        Assert.True(l.FirstPageWidthPx > l.FirstPageHeightPx);
+        Assert.True(l.NonWhitePixels > 0);
+    }
+
+    private static byte[] BuildMinimalVectorPdf(int widthPt, int heightPt)
+    {
+        string stream = "0 0 0 rg 50 50 200 80 re f";
+        var sb = new StringBuilder();
+        sb.Append("%PDF-1.4\n");
+        var offsets = new List<int>();
+        void AddObj(string body) { offsets.Add(sb.Length); sb.Append(body); }
+        AddObj("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        AddObj("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+        AddObj($"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {widthPt} {heightPt}] /Contents 4 0 R >>\nendobj\n");
+        AddObj($"4 0 obj\n<< /Length {stream.Length} >>\nstream\n{stream}\nendstream\nendobj\n");
+        int xrefPos = sb.Length;
+        sb.Append("xref\n0 5\n0000000000 65535 f \n");
+        foreach (int off in offsets) sb.Append($"{off:D10} 00000 n \n");
+        sb.Append($"trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xrefPos}\n%%EOF\n");
+        return Encoding.ASCII.GetBytes(sb.ToString());
+    }
 }
 
 public class MockHttpMessageHandler : HttpMessageHandler
 {
     public bool ProvideDownloadUrl { get; set; } = true;
+    public string? RejectSpoolingMode { get; set; }
+    public bool FailCompletedStatus { get; set; }
     public string? LastReportedStatus { get; private set; }
     public string? LastReportedMessage { get; private set; }
 
@@ -362,13 +470,38 @@ public class MockHttpMessageHandler : HttpMessageHandler
         {
             var body = request.Content?.ReadAsStringAsync().Result ?? "";
             using var doc = System.Text.Json.JsonDocument.Parse(body);
+            string? statusVal = null;
             if (doc.RootElement.TryGetProperty("status", out var s))
             {
-                LastReportedStatus = s.GetString();
+                statusVal = s.GetString();
+                LastReportedStatus = statusVal;
             }
             if (doc.RootElement.TryGetProperty("statusMessage", out var m))
             {
                 LastReportedMessage = m.GetString();
+            }
+
+            if (statusVal == "spooling")
+            {
+                if (RejectSpoolingMode == "throw")
+                {
+                    throw new HttpRequestException("Simulated network timeout during spooling ack");
+                }
+                if (RejectSpoolingMode == "409")
+                {
+                    return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.Conflict)
+                    {
+                        Content = new StringContent("{\"error\":\"Lease mismatch\"}", Encoding.UTF8, "application/json")
+                    });
+                }
+            }
+
+            if (statusVal == "completed" && FailCompletedStatus)
+            {
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError)
+                {
+                    Content = new StringContent("{\"error\":\"Simulated D1 error\"}", Encoding.UTF8, "application/json")
+                });
             }
 
             return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)

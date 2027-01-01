@@ -170,12 +170,21 @@ public class AgentWorker
 
                 if (isPreRenderedPcl)
                 {
+                    if (!await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "spooling", "Pre-rendered PCL/PRN ready; awaiting server spooling lock."))
+                    {
+                        Console.WriteLine($"[ABORT_HANDOFF] Server did not acknowledge 'spooling' transition for job {claimedJobId}. Skipping spool submission to prevent duplicates.");
+                        return false;
+                    }
+
                     byte[] spoolPayload = await File.ReadAllBytesAsync(safeTargetFile);
                     var spoolRes = _spooler.SubmitSpoolJob(targetPrinter, $"PrintBridge_{claimedJobId}_{filename}", spoolPayload, settings);
                     if (spoolRes.Success)
                     {
-                        Console.WriteLine($"Spooler acceptance confirmed: {spoolRes.Message}");
-                        await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "completed", spoolRes.Message ?? "Job spooled to printer.");
+                        Console.WriteLine($"Spooler acceptance confirmed (physical print unconfirmed): {spoolRes.Message}");
+                        if (!await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "completed", $"Spooler accepted (physical output unconfirmed): {spoolRes.Message}"))
+                        {
+                            Console.WriteLine($"[RECONCILE_NEEDED] Job {claimedJobId} was handed to spooler but completion ack failed. Job remains 'spooling' on server and will NOT be retried.");
+                        }
                     }
                     else
                     {
@@ -185,8 +194,13 @@ public class AgentWorker
                     return spoolRes.Success;
                 }
 
-                // Transition to 'spooling' before driver/PDFium handoff so ambiguous outcomes never retry & double-print
-                await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "spooling", "Submitting prepared document to Windows print pipeline.");
+                // MANDATORY DUPLICATE-PRINT GUARD:
+                // Require positive HTTP 2xx acknowledgement of 'spooling' transition BEFORE any driver/PDFium handoff.
+                if (!await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "spooling", "Submitting prepared document to Windows print pipeline."))
+                {
+                    Console.WriteLine($"[ABORT_HANDOFF] Server did not acknowledge 'spooling' transition for job {claimedJobId}. Aborting print to prevent duplicate output.");
+                    return false;
+                }
 
                 if (!_config.MockPrinter && format.Equals("pdf", StringComparison.OrdinalIgnoreCase))
                 {
@@ -195,11 +209,14 @@ public class AgentWorker
                     if (pdfRes.Success)
                     {
                         Console.WriteLine($"[PDFIUM_ACCEPTED] {pdfRes.Message}");
-                        await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "completed", pdfRes.Message);
+                        if (!await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "completed", pdfRes.Message))
+                        {
+                            Console.WriteLine($"[RECONCILE_NEEDED] Job {claimedJobId} accepted by PDFium/spooler but completion ack failed. Will NOT retry.");
+                        }
                         return true;
                     }
                     Console.WriteLine($"[PDFIUM_REJECTED] {pdfRes.Message}");
-                    await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "failed", pdfRes.Message);
+                    await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "failed", $"Manual review required: {pdfRes.Message}");
                     return false;
                 }
 
@@ -210,13 +227,16 @@ public class AgentWorker
                     if (driverRes.Success)
                     {
                         Console.WriteLine($"[DRIVER_ACCEPTED] {driverRes.Message}");
-                        await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "completed", driverRes.Message);
+                        if (!await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "completed", driverRes.Message))
+                        {
+                            Console.WriteLine($"[RECONCILE_NEEDED] Job {claimedJobId} accepted by driver/spooler but completion ack failed. Will NOT retry.");
+                        }
                         return true;
                     }
                     else
                     {
                         Console.WriteLine($"[DRIVER_REJECTED] {driverRes.Message}");
-                        await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "failed", driverRes.Message);
+                        await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "failed", $"Manual review required: {driverRes.Message}");
                         return false;
                     }
                 }
@@ -270,7 +290,7 @@ public class AgentWorker
         }
     }
 
-    private async Task UpdateStatusAsync(string jobId, string leaseToken, string status, string message)
+    private async Task<bool> UpdateStatusAsync(string jobId, string leaseToken, string status, string message)
     {
         try
         {
@@ -284,11 +304,18 @@ public class AgentWorker
             };
 
             var content = new StringContent(JsonSerializer.Serialize(statusUpdate), Encoding.UTF8, "application/json");
-            await _httpClient.PostAsync("/api/agent/status", content);
+            var response = await _httpClient.PostAsync("/api/agent/status", content);
+            if (!response.IsSuccessStatusCode)
+            {
+                Console.WriteLine($"[STATUS_REJECTED] Server rejected '{status}' for job {jobId}: HTTP {(int)response.StatusCode}");
+                return false;
+            }
+            return true;
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Failed to update job status: {ex.Message}");
+            Console.WriteLine($"[STATUS_ERROR] Failed to update job {jobId} to '{status}': {ex.Message}");
+            return false;
         }
     }
 }

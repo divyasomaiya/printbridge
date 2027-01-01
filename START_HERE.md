@@ -3,6 +3,7 @@
 Welcome to **PrintBridge by DTC**, a universal cloud-to-local-printer platform built on Cloudflare Workers, D1, R2, and a Windows .NET 8 gateway agent.
 
 ## Quick Links
+- **PC4 Acceptance Checklist (Nontechnical Owner Guide)**: [docs/PC4_ACCEPTANCE_CHECKLIST.md](docs/PC4_ACCEPTANCE_CHECKLIST.md)
 - **Release Candidate & PC4 One-Click Setup**: [docs/RELEASE_CANDIDATE.md](docs/RELEASE_CANDIDATE.md)
 - **Live Staging URL**: `https://print-bridge-api-staging.yapxyz19.workers.dev` (queue paused, `mock-printer-test` only)
 - **Employee Guide**: [docs/EMPLOYEE_GUIDE.md](docs/EMPLOYEE_GUIDE.md)

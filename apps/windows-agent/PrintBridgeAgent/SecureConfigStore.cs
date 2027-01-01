@@ -68,21 +68,28 @@ public class SecureConfigStore
     private void ApplyAdminOnlyAcl(string dirPath)
     {
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows) || !_useLocalMachine) return;
-        try
+        var dirInfo = new DirectoryInfo(dirPath);
+        var security = new System.Security.AccessControl.DirectorySecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        var adminSid = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid, null);
+        var systemSid = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid, null);
+        var inherit = System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit;
+        security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(adminSid, System.Security.AccessControl.FileSystemRights.FullControl, inherit, System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
+        security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(systemSid, System.Security.AccessControl.FileSystemRights.FullControl, inherit, System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
+        dirInfo.SetAccessControl(security);
+
+        // Verify effective permissions do NOT allow BuiltinUsers or World (Everyone)
+        var verified = dirInfo.GetAccessControl();
+        var rules = verified.GetAccessRules(true, true, typeof(System.Security.Principal.SecurityIdentifier));
+        var usersSid = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinUsersSid, null);
+        var worldSid = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.WorldSid, null);
+        foreach (System.Security.AccessControl.FileSystemAccessRule rule in rules)
         {
-            var dirInfo = new DirectoryInfo(dirPath);
-            var security = new System.Security.AccessControl.DirectorySecurity();
-            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-            var adminSid = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid, null);
-            var systemSid = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid, null);
-            var inherit = System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit;
-            security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(adminSid, System.Security.AccessControl.FileSystemRights.FullControl, inherit, System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
-            security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(systemSid, System.Security.AccessControl.FileSystemRights.FullControl, inherit, System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
-            dirInfo.SetAccessControl(security);
-        }
-        catch
-        {
-            // Best-effort if running without SeSecurityPrivilege in non-elevated test context
+            if (rule.AccessControlType == System.Security.AccessControl.AccessControlType.Allow &&
+                (rule.IdentityReference.Equals(usersSid) || rule.IdentityReference.Equals(worldSid)))
+            {
+                throw new UnauthorizedAccessException("CRITICAL SECURITY FAILURE: ProgramData PrintBridge directory allows ordinary user access.");
+            }
         }
     }
 
@@ -110,6 +117,7 @@ public class SecureConfigStore
         if (string.IsNullOrWhiteSpace(newApiKey))
             throw new ArgumentException("New Gateway API Key cannot be empty.", nameof(newApiKey));
         Directory.CreateDirectory(_configDir);
+        ApplyAdminOnlyAcl(_configDir);
         byte[] plainBytes = Encoding.UTF8.GetBytes(newApiKey.Trim());
         File.WriteAllBytes(_keyPath, ProtectBytes(plainBytes));
     }
