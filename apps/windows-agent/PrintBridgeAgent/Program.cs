@@ -38,9 +38,15 @@ public static class Program
         bool dryRun = args.Contains("--dry-run");
         bool mockPrinter = args.Contains("--mock-printer");
         bool diagnose = args.Contains("--diagnose");
+        bool selfTest = args.Contains("--self-test");
         bool listPrinters = args.Contains("--list-printers");
         bool runSetup = args.Contains("--setup");
         bool runSettings = args.Contains("--settings");
+
+        if (selfTest)
+        {
+            return RunOfflineSelfTest();
+        }
 
         var store = new SecureConfigStore();
 
@@ -244,5 +250,51 @@ public static class Program
             }
         }
         return new string(chars.ToArray());
+    }
+
+    private static int RunOfflineSelfTest()
+    {
+        try
+        {
+            Console.WriteLine("[SELF_TEST] Starting offline packaged PDFium verification (no printer, no cloud, no credentials)...");
+            const string contentStream = "q 0 0 0 rg 100 500 200 120 re f Q\n";
+            var objects = new[]
+            {
+                "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+                "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+                "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R >>\nendobj\n",
+                $"4 0 obj\n<< /Length {contentStream.Length} >>\nstream\n{contentStream}endstream\nendobj\n"
+            };
+            var sb = new System.Text.StringBuilder("%PDF-1.4\n");
+            var offsets = new List<int>();
+            foreach (var o in objects)
+            {
+                offsets.Add(sb.Length);
+                sb.Append(o);
+            }
+            int xrefPos = sb.Length;
+            sb.Append($"xref\n0 {objects.Length + 1}\n0000000000 65535 f \n");
+            foreach (var off in offsets)
+            {
+                sb.Append($"{off:D10} 00000 n \n");
+            }
+            sb.Append($"trailer\n<< /Size {objects.Length + 1} /Root 1 0 R >>\nstartxref\n{xrefPos}\n%%EOF\n");
+            byte[] pdfBytes = System.Text.Encoding.ASCII.GetBytes(sb.ToString());
+
+            var metrics = Rendering.PdfiumDocumentPrinter.RenderOffscreenForVerification(pdfBytes, 600);
+            if (metrics.PageCount != 1 || metrics.FirstPageWidthPx <= 0 || metrics.FirstPageHeightPx <= metrics.FirstPageWidthPx || metrics.NonWhitePixels < 500)
+            {
+                Console.Error.WriteLine($"[SELF_TEST_FAIL] Unexpected render metrics: pages={metrics.PageCount}, size={metrics.FirstPageWidthPx}x{metrics.FirstPageHeightPx}, nonWhite={metrics.NonWhitePixels}");
+                return 1;
+            }
+
+            Console.WriteLine($"[SELF_TEST_PASS] PDFium rendered {metrics.PageCount} page ({metrics.FirstPageWidthPx}x{metrics.FirstPageHeightPx} px, {metrics.NonWhitePixels} non-white pixels) without printer submission.");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[SELF_TEST_FAIL] Exception during PDFium self-test: {ex}");
+            return 1;
+        }
     }
 }

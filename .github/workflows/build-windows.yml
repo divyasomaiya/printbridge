@@ -55,24 +55,32 @@ jobs:
           Copy-Item -Path apps/windows-agent/install-printbridge.ps1 -Destination apps/windows-agent/portable/ -Force
           Compress-Archive -Path apps/windows-agent/portable/* -DestinationPath apps/windows-agent/PrintBridge-win-x64-portable.zip -Force
 
-      - name: Verify Standalone & Extracted Portable Artifacts (--diagnose)
+      - name: Verify Standalone & Extracted Portable Artifacts (--diagnose and --self-test)
         run: |
           & apps/windows-agent/dist/PrintBridgeAgent.exe --diagnose
+          if ($LASTEXITCODE -ne 0) { throw "Standalone --diagnose failed" }
+          & apps/windows-agent/dist/PrintBridgeAgent.exe --self-test
+          if ($LASTEXITCODE -ne 0) { throw "Standalone --self-test failed" }
+
           $extractDir = Join-Path $env:RUNNER_TEMP "pb-portable-verify"
           if (Test-Path $extractDir) { Remove-Item $extractDir -Recurse -Force }
           Expand-Archive -Path apps/windows-agent/PrintBridge-win-x64-portable.zip -DestinationPath $extractDir -Force
           if (-not (Test-Path (Join-Path $extractDir "PrintBridgeAgent.exe"))) { throw "Missing PrintBridgeAgent.exe in portable ZIP" }
           if (-not (Test-Path (Join-Path $extractDir "PrintBridgeTray.exe"))) { throw "Missing PrintBridgeTray.exe in portable ZIP" }
           & (Join-Path $extractDir "PrintBridgeAgent.exe") --diagnose
+          if ($LASTEXITCODE -ne 0) { throw "Portable --diagnose failed" }
+          & (Join-Path $extractDir "PrintBridgeAgent.exe") --self-test
+          if ($LASTEXITCODE -ne 0) { throw "Portable --self-test failed" }
 
       - name: Compile Inno Setup One-Click Installer
         run: |
           choco install innosetup -y --no-progress
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" apps/windows-agent/installer/PrintBridgeSetup.iss
 
-      - name: Verify Installer Lifecycle (Install, Diagnose, Service Check, Uninstall)
+      - name: Verify Installer Lifecycle (Install, Self-Test, Service Start/Stop/Restart, Upgrade, Uninstall)
         run: |
           $installDir = Join-Path ${env:ProgramFiles} "PrintBridge"
+          $progData = Join-Path ${env:ProgramData} "PrintBridge"
           $proc = Start-Process -FilePath "apps/windows-agent/dist-installer/PrintBridgeSetup-win-x64.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/LOG=$env:RUNNER_TEMP\pb-install.log" -Wait -PassThru
           if ($proc.ExitCode -ne 0) {
             if (Test-Path "$env:RUNNER_TEMP\pb-install.log") { Get-Content "$env:RUNNER_TEMP\pb-install.log" }
@@ -80,16 +88,47 @@ jobs:
           }
           if (-not (Test-Path (Join-Path $installDir "PrintBridgeAgent.exe"))) { throw "Installer did not place PrintBridgeAgent.exe" }
           if (-not (Test-Path (Join-Path $installDir "PrintBridgeTray.exe"))) { throw "Installer did not place PrintBridgeTray.exe" }
+
           & (Join-Path $installDir "PrintBridgeAgent.exe") --diagnose
+          if ($LASTEXITCODE -ne 0) { throw "Installed --diagnose failed" }
+          & (Join-Path $installDir "PrintBridgeAgent.exe") --self-test
+          if ($LASTEXITCODE -ne 0) { throw "Installed --self-test failed" }
+
           $svc = sc.exe query PrintBridgeGateway | Out-String
           Write-Host $svc
           if ($svc -notmatch "PrintBridgeGateway") { throw "PrintBridgeGateway service was not registered" }
+          $qfail = sc.exe qfailure PrintBridgeGateway | Out-String
+          Write-Host $qfail
+          if ($qfail -notmatch "RESTART") { throw "Service crash recovery RESTART actions not configured" }
+
+          # Test service start -> stop -> restart -> stop
+          sc.exe start PrintBridgeGateway | Out-Null
+          Start-Sleep -Seconds 3
+          $svcState = (Get-Service PrintBridgeGateway).Status
+          Write-Host "Service status after start: $svcState"
+          if ($svcState -ne "Running") { throw "PrintBridgeGateway failed to reach Running state ($svcState)" }
+          Stop-Service PrintBridgeGateway -Force
+          Start-Service PrintBridgeGateway
+          if ((Get-Service PrintBridgeGateway).Status -ne "Running") { throw "PrintBridgeGateway failed on restart" }
+          Stop-Service PrintBridgeGateway -Force
+
+          # Test upgrade preservation of %PROGRAMDATA%\PrintBridge
+          New-Item -ItemType Directory -Force -Path $progData | Out-Null
+          $markerFile = Join-Path $progData "upgrade-preserve-marker.txt"
+          "keep-me" | Set-Content $markerFile
+          $upProc = Start-Process -FilePath "apps/windows-agent/dist-installer/PrintBridgeSetup-win-x64.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
+          if ($upProc.ExitCode -ne 0) { throw "Upgrade install failed with exit code $($upProc.ExitCode)" }
+          if (-not (Test-Path $markerFile)) { throw "Upgrade overwrote or deleted existing %PROGRAMDATA%\PrintBridge files!" }
+          Remove-Item $markerFile -Force
+
+          # Uninstall and verify service + binary removal
           $uninstaller = Join-Path $installDir "unins000.exe"
           if (-not (Test-Path $uninstaller)) { throw "Uninstaller missing" }
           $uproc = Start-Process -FilePath $uninstaller -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
           if ($uproc.ExitCode -ne 0) { throw "Uninstaller failed with exit code $($uproc.ExitCode)" }
           Start-Sleep -Seconds 2
           if (Test-Path (Join-Path $installDir "PrintBridgeAgent.exe")) { throw "Uninstaller left PrintBridgeAgent.exe behind" }
+          if (Get-Service PrintBridgeGateway -ErrorAction SilentlyContinue) { throw "Uninstaller left PrintBridgeGateway service registered" }
 
       - name: Generate and Verify Release Checksums and Source ZIP
         run: |

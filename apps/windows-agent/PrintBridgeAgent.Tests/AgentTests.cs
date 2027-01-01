@@ -459,6 +459,36 @@ public class AgentTests
         Assert.True(l.NonWhitePixels > 0);
     }
 
+    [Fact]
+    public async Task Program_OfflineSelfTestSucceeds()
+    {
+        int code = await Program.Main(new[] { "--self-test" });
+        Assert.Equal(0, code);
+    }
+
+    [Fact]
+    public void PdfiumDocumentPrinter_RendersA4A5LetterMixedOrientationAndMultipage()
+    {
+        // A4 (595x842), A5 (420x595), Letter (612x792)
+        foreach (var (w, h) in new[] { (595, 842), (420, 595), (612, 792) })
+        {
+            var m = PrintBridgeAgent.Rendering.PdfiumDocumentPrinter.RenderOffscreenForVerification(BuildMinimalVectorPdf(w, h), 600);
+            Assert.Equal(1, m.PageCount);
+            double expectedRatio = (double)w / h;
+            double actualRatio = (double)m.FirstPageWidthPx / m.FirstPageHeightPx;
+            Assert.InRange(Math.Abs(expectedRatio - actualRatio), 0.0, 0.03);
+            Assert.True(m.NonWhitePixels > 500);
+        }
+
+        // Mixed-orientation 2-page PDF: page 1 portrait (595x842), page 2 landscape (842x595)
+        byte[] mixedPdf = BuildMixedOrientationTwoPagePdf();
+        var pages = PrintBridgeAgent.Rendering.PdfiumDocumentPrinter.RenderAllPagesOffscreenForVerification(mixedPdf, 600);
+        Assert.Equal(2, pages.Count);
+        Assert.True(pages[0].FirstPageHeightPx > pages[0].FirstPageWidthPx); // Portrait
+        Assert.True(pages[1].FirstPageWidthPx > pages[1].FirstPageHeightPx); // Landscape
+        Assert.True(pages[0].NonWhitePixels > 500 && pages[1].NonWhitePixels > 500);
+    }
+
     private static byte[] BuildMinimalVectorPdf(int widthPt, int heightPt)
     {
         string stream = "0 0 0 rg 50 50 200 80 re f";
@@ -474,6 +504,26 @@ public class AgentTests
         sb.Append("xref\n0 5\n0000000000 65535 f \n");
         foreach (int off in offsets) sb.Append($"{off:D10} 00000 n \n");
         sb.Append($"trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xrefPos}\n%%EOF\n");
+        return Encoding.ASCII.GetBytes(sb.ToString());
+    }
+
+    private static byte[] BuildMixedOrientationTwoPagePdf()
+    {
+        string s1 = "0 0 0 rg 60 60 150 200 re f";
+        string s2 = "0 0 0 rg 60 60 300 100 re f";
+        var sb = new StringBuilder("%PDF-1.4\n");
+        var offsets = new List<int>();
+        void AddObj(string body) { offsets.Add(sb.Length); sb.Append(body); }
+        AddObj("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        AddObj("2 0 obj\n<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>\nendobj\n");
+        AddObj("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R >>\nendobj\n");
+        AddObj($"4 0 obj\n<< /Length {s1.Length} >>\nstream\n{s1}\nendstream\nendobj\n");
+        AddObj("5 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Contents 6 0 R >>\nendobj\n");
+        AddObj($"6 0 obj\n<< /Length {s2.Length} >>\nstream\n{s2}\nendstream\nendobj\n");
+        int xrefPos = sb.Length;
+        sb.Append("xref\n0 7\n0000000000 65535 f \n");
+        foreach (int off in offsets) sb.Append($"{off:D10} 00000 n \n");
+        sb.Append($"trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{xrefPos}\n%%EOF\n");
         return Encoding.ASCII.GetBytes(sb.ToString());
     }
 }

@@ -8,11 +8,17 @@
 
 ---
 
-## Before You Start (Download & Verify)
+## Before You Start (Download & Mandatory Checksum Verification)
 1. On **PC4**, open your browser and go to the latest successful **Build Windows Agent** run in GitHub Actions.
-2. Download `PrintBridgeSetup-win-x64` (the one-click installer).
-   - *Optional integrity check:* Download `PrintBridge-release-meta` (`SHA256SUMS.txt`) and run `Get-FileHash PrintBridgeSetup-win-x64.exe -Algorithm SHA256` in PowerShell to confirm it matches.
-3. Have your **Staging Gateway API Key** ready (never paste it into chat or documents).
+2. Download **both**:
+   - `PrintBridgeSetup-win-x64` (`PrintBridgeSetup-win-x64.exe`)
+   - `PrintBridge-release-meta` (`SHA256SUMS.txt`)
+3. **MANDATORY Checksum Check:** Open PowerShell on PC4 and run:
+   ```powershell
+   Get-FileHash "$env:USERPROFILE\Downloads\PrintBridgeSetup-win-x64.exe" -Algorithm SHA256
+   ```
+   Confirm the hash matches `PrintBridgeSetup-win-x64.exe` in `SHA256SUMS.txt`. **Do not install if the hash does not match.**
+4. Have your **Staging Gateway API Key** ready (never paste it into chat or documents).
 
 ---
 

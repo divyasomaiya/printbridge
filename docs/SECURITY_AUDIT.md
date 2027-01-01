@@ -21,6 +21,8 @@
 - **[FIXED — Phase 4.7]** `AgentWorker` now requires positive HTTP 2xx `spooling` ack before handoff; `updateJobStatus` enforces atomic D1 state/lease transitions (`409` on race).
 - **[FIXED — Phase 4.7]** `SecureConfigStore` fails closed if `%PROGRAMDATA%\PrintBridge` Admin/SYSTEM ACLs cannot be applied or verified.
 - **[FIXED — Phase 4.7]** `verifySessionToken` now enforces staff `tokenVersion` and `isActive` so revoked/deactivated staff tokens immediately return `401`.
+- **[FIXED — Phase 4.7.1]** `updateJobStatus()` validates lease token and expiry before replay checks and returns `authorized: false, replayed: true` on replays; `AgentWorker.AuthorizeSpoolingAsync()` validates payload fields (`success && authorized && !replayed`) before handoff.
+- **[FIXED — Phase 4.7.1]** `cancelJob()` enforces atomic state checks (`TOO_LATE_TO_CANCEL` for `spooling`), `cleanupExpired()` enforces 48-minute terminal document retention without losing failed-delete DB references, and production `getQueueSettings()` requires `GUEST_PRINTING_ENABLED=true` even if a stale D1 row exists.
 
 ## Pending / Operational Security Controls (Cloudflare Dashboard)
 - **Distributed Rate Limiting (Free Tier)**: Configure a Cloudflare WAF Rate Limiting rule on `/api/jobs` and `/api/admin/login` (in-memory counters do not work across Worker instances).

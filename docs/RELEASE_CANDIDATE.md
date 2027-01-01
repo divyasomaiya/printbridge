@@ -11,5 +11,5 @@
 
 ## 2. Tomorrow's Simple Owner Actions on PC4 (No CMD Commands Required)
 Follow **[docs/PC4_ACCEPTANCE_CHECKLIST.md](PC4_ACCEPTANCE_CHECKLIST.md)** for the full step-by-step guide:
-1. **Stage 1 (Mock Acceptance — Queue PAUSED):** Download **`PrintBridgeSetup-win-x64`** from the latest green **Build Windows Agent** run, run `PrintBridgeSetup-win-x64.exe` on **PC4** (never `SILVERTOUCH-PC`), configure Staging URL + Gateway API Key + Mock Mode (`mock-printer-test`), verify PC4 Online in `/admin`, and reboot PC4 to confirm automatic reconnection.
+1. **MANDATORY Checksum Check & Stage 1 (Mock Acceptance — Queue PAUSED):** Download **`PrintBridgeSetup-win-x64`** and **`PrintBridge-release-meta`** (`SHA256SUMS.txt`), verify the SHA256 hash in PowerShell, run `PrintBridgeSetup-win-x64.exe` on **PC4** (never `SILVERTOUCH-PC`), configure Staging URL + Gateway API Key + Mock Mode (`mock-printer-test`), verify PC4 Online in `/admin`, and reboot PC4 to confirm automatic reconnection.
 2. **Stage 2 (Physical Printing — Separate Owner Approval Required):** Only after Stage 1 passes and you explicitly approve, follow `docs/PHYSICAL_PRINT_TEST_PLAN.md` for a single-page synthetic test print.

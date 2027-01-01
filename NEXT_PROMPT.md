@@ -5,18 +5,17 @@
 Continue PrintBridge by DTC on branch feat/print-bridge-mvp-11127241142862166970.
 Read START_HERE.md, AGENTS.md, docs/CURRENT_STATUS.md, docs/CARRY_FORWARD.md, and docs/PC4_ACCEPTANCE_CHECKLIST.md first.
 
-Current state (after Phase 4.7):
-- Duplicate print prevention: AgentWorker requires HTTP 2xx ack on 'spooling' before any spooler/PDFium/driver handoff; D1 updateJobStatus is atomic + idempotent; lost post-handoff 'completed' ack logs [RECONCILE_NEEDED] without retrying.
-- Windows credential & IPC security: SecureConfigStore fails closed if %PROGRAMDATA%\PrintBridge ACLs cannot be applied/verified (excludes BuiltinUsers and World).
-- PDFium print fidelity: PdfiumDocumentPrinter uses per-page orientation (QueryPageSettings) and aspect-ratio-preserving centered DrawImage; verified via offscreen PDFium tests.
-- Complete Windows packaging: build-windows.yml bundles native libs (IncludeNativeLibrariesForSelfExtract=true), packages complete PrintBridge-win-x64-portable.zip, verifies --diagnose on extracted artifacts, tests silent Inno Setup install/service/uninstall lifecycle, and verifies SHA256SUMS.txt.
-- Session revocation: verifySessionToken enforces staff tokenVersion + isActive against D1/memory (401 on revoked tokens).
-- Live staging (https://print-bridge-api-staging.yapxyz19.workers.dev): queue_paused=true (verified by GPT), mock-printer-test only; Phase 4.7 repo changes await owner approval for staging redeploy.
+Current state (after Phase 4.7.1):
+- Replay-safe duplicate prevention: updateJobStatus() validates lease/expiry before replay checks and returns authorized:true/replayed:false vs authorized:false/replayed:true; AgentWorker.AuthorizeSpoolingAsync() validates the JSON payload before any handoff; lost completion acks persist pending-reconciliation.json and reconcile via POST /api/agent/reconcile without re-printing.
+- Document retention & safe cancel: terminal documents are retained 48 minutes (never deleted immediately on cancel/complete); late completions preserve 48m; failed R2 deletes keep the DB key for retry; cancelJob() returns 409 TOO_LATE_TO_CANCEL for spooling.
+- Packaged PDFium --self-test & CI lifecycle: offline --self-test verified on standalone, portable, and installed packages on windows-latest CI alongside service start/stop/restart, qfailure recovery, config-preserving upgrade, and uninstall.
+- Production guest guard: getQueueSettings() requires BOTH GUEST_PRINTING_ENABLED=true and D1 'true' in production.
+- Live staging (https://print-bridge-api-staging.yapxyz19.workers.dev): queue_paused=true (verified 2 Jan 2027), mock-printer-test only; Phase 4.7.1 staging deploy/rollback plan is in docs/DEPLOYMENT_RUNBOOK.md Section 4 (awaiting owner approval).
 
-Next objectives (after owner PC4 Stage 1 Mock Acceptance):
-1. Deploy Phase 4.7 API changes to staging (with owner approval) and verify PC4 heartbeat + mock job round-trip.
-2. Obtain separate owner approval for Stage 2 attended 1-page physical print test on HP LaserJet Professional M1136 MFP (docs/PHYSICAL_PRINT_TEST_PLAN.md).
-3. Configure Cloudflare Dashboard production prerequisites (WAF Rate Limiting on /api/jobs and /api/admin/login, ALLOWED_ORIGINS, optional Turnstile) before production Worker deployment.
+Next objectives (after owner staging deploy approval + PC4 Stage 1 Mock Acceptance):
+1. Deploy Phase 4.7.1 API changes to staging (with owner approval) per docs/DEPLOYMENT_RUNBOOK.md Section 4 and verify non-printing smoke tests.
+2. Complete PC4 Stage 1 Mock Acceptance (mandatory SHA256 check, install, heartbeat, reboot recovery) per docs/PC4_ACCEPTANCE_CHECKLIST.md.
+3. Obtain separate owner approval for Stage 2 attended 1-page physical print test on HP LaserJet Professional M1136 MFP (docs/PHYSICAL_PRINT_TEST_PLAN.md).
 
 Mandatory safety rules:
 - NEVER touch SILVERTOUCH-PC (Windows 7 SP1, ~5 TB company data).

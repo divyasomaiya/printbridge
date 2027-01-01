@@ -45,8 +45,36 @@ public class PdfiumDocumentPrinter : IDriverPrinter
                 nonWhite++;
             }
         }
-
         return new OffscreenRenderMetrics(pageCount, width, height, nonWhite);
+    }
+
+    public static List<OffscreenRenderMetrics> RenderAllPagesOffscreenForVerification(byte[] pdfBytes, int maxDimensionPx = 1200)
+    {
+        using var docReader = DocLib.Instance.GetDocReader(pdfBytes, new PageDimensions(maxDimensionPx, maxDimensionPx));
+        int pageCount = docReader.GetPageCount();
+        if (pageCount <= 0)
+        {
+            throw new InvalidOperationException("Prepared PDF contains zero pages.");
+        }
+
+        var results = new List<OffscreenRenderMetrics>(pageCount);
+        for (int p = 0; p < pageCount; p++)
+        {
+            using var pageReader = docReader.GetPageReader(p);
+            byte[] bgra = pageReader.GetImage();
+            int width = pageReader.GetPageWidth();
+            int height = pageReader.GetPageHeight();
+            int nonWhite = 0;
+            for (int i = 0; i + 3 < bgra.Length; i += 4)
+            {
+                if (bgra[i] < 245 || bgra[i + 1] < 245 || bgra[i + 2] < 245)
+                {
+                    nonWhite++;
+                }
+            }
+            results.Add(new OffscreenRenderMetrics(pageCount, width, height, nonWhite));
+        }
+        return results;
     }
 
     public DriverPrintResult PrintDocumentViaDriver(

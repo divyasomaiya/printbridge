@@ -17,13 +17,13 @@ node --test tests/**/*.test.js
 dotnet test apps/windows-agent/PrintBridgeAgent.Tests/PrintBridgeAgent.Tests.csproj
 ```
 
-## Current Test Counts (Phase 4.7)
-- **Node.js / TypeScript**: **43 passed, 0 failed** (`tests/api/api.test.js`, `tests/e2e/e2e.test.js`, `tests/preview/pdf-composer.test.js`, `tests/renderers/renderers.test.js`, `tests/shared/shared.test.js`)
-- **.NET xUnit**: **15 passed, 0 failed** (`apps/windows-agent/PrintBridgeAgent.Tests/PrintBridgeAgent.Tests.csproj`)
+## Current Test Counts (Phase 4.7.1)
+- **Node.js / TypeScript**: **47 passed, 0 failed** (`tests/api/api.test.js`, `tests/e2e/e2e.test.js`, `tests/preview/pdf-composer.test.js`, `tests/renderers/renderers.test.js`, `tests/shared/shared.test.js`)
+- **.NET xUnit**: **19 passed, 0 failed** (`apps/windows-agent/PrintBridgeAgent.Tests/PrintBridgeAgent.Tests.csproj`)
 
 ## Continuous Integration
 - `.github/workflows/ci-node.yml`: Runs TypeScript builds and Node.js tests on `ubuntu-latest`.
-- `.github/workflows/build-windows.yml`: Restores, tests, publishes self-contained `PrintBridgeAgent.exe` (with native libs) and `PrintBridgeTray.exe`, packages `PrintBridge-win-x64-portable.zip`, verifies `--diagnose` on standalone & extracted portable artifacts, tests silent Inno Setup install/service/uninstall lifecycle, and generates/verifies `SHA256SUMS.txt` on `windows-latest`.
+- `.github/workflows/build-windows.yml`: Restores, tests (including Windows ACLs and A4/A5/Letter/mixed-orientation PDFium rendering), publishes self-contained `PrintBridgeAgent.exe` (with native libs) and `PrintBridgeTray.exe`, packages `PrintBridge-win-x64-portable.zip`, verifies `--diagnose` & `--self-test` on standalone/portable/installed packages, tests silent Inno Setup install, service start/stop/restart, `qfailure` recovery, config-preserving upgrade, and uninstall, and generates/verifies `SHA256SUMS.txt` on `windows-latest`.
 - `.github/workflows/build-android.yml`: Builds the HTTPS-only Android test APK (`PrintBridge-android-test-apk`).
 
 ## Format & Print Setting Status
