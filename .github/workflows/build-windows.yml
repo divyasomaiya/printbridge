@@ -73,7 +73,11 @@ jobs:
       - name: Verify Installer Lifecycle (Install, Diagnose, Service Check, Uninstall)
         run: |
           $installDir = Join-Path ${env:ProgramFiles} "PrintBridge"
-          & apps/windows-agent/dist-installer/PrintBridgeSetup-win-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="$env:RUNNER_TEMP\pb-install.log"
+          $proc = Start-Process -FilePath "apps/windows-agent/dist-installer/PrintBridgeSetup-win-x64.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/LOG=$env:RUNNER_TEMP\pb-install.log" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            if (Test-Path "$env:RUNNER_TEMP\pb-install.log") { Get-Content "$env:RUNNER_TEMP\pb-install.log" }
+            throw "Installer failed with exit code $($proc.ExitCode)"
+          }
           if (-not (Test-Path (Join-Path $installDir "PrintBridgeAgent.exe"))) { throw "Installer did not place PrintBridgeAgent.exe" }
           if (-not (Test-Path (Join-Path $installDir "PrintBridgeTray.exe"))) { throw "Installer did not place PrintBridgeTray.exe" }
           & (Join-Path $installDir "PrintBridgeAgent.exe") --diagnose
@@ -82,7 +86,8 @@ jobs:
           if ($svc -notmatch "PrintBridgeGateway") { throw "PrintBridgeGateway service was not registered" }
           $uninstaller = Join-Path $installDir "unins000.exe"
           if (-not (Test-Path $uninstaller)) { throw "Uninstaller missing" }
-          & $uninstaller /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+          $uproc = Start-Process -FilePath $uninstaller -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
+          if ($uproc.ExitCode -ne 0) { throw "Uninstaller failed with exit code $($uproc.ExitCode)" }
           Start-Sleep -Seconds 2
           if (Test-Path (Join-Path $installDir "PrintBridgeAgent.exe")) { throw "Uninstaller left PrintBridgeAgent.exe behind" }
 
