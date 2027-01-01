@@ -26,12 +26,20 @@ public class SecureConfigStore
     private readonly string _configDir;
     private readonly string _settingsPath;
     private readonly string _keyPath;
+    private readonly bool _useLocalMachine;
 
-    public SecureConfigStore(string? configDir = null)
+    public static string DefaultServiceConfigDir => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        "PrintBridge");
+
+    public static string DefaultUserConfigDir => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "PrintBridge");
+
+    public SecureConfigStore(string? configDir = null, bool useLocalMachine = true)
     {
-        _configDir = configDir ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "PrintBridge");
+        _configDir = configDir ?? DefaultServiceConfigDir;
+        _useLocalMachine = useLocalMachine;
         _settingsPath = Path.Combine(_configDir, "config.json");
         _keyPath = Path.Combine(_configDir, "agent.key.dat");
     }
@@ -84,11 +92,12 @@ public class SecureConfigStore
         File.WriteAllBytes(_keyPath, ProtectBytes(plainBytes));
     }
 
-    private static byte[] ProtectBytes(byte[] plain)
+    private byte[] ProtectBytes(byte[] plain)
     {
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
         {
-            return ProtectedData.Protect(plain, Entropy, DataProtectionScope.CurrentUser);
+            var scope = _useLocalMachine ? DataProtectionScope.LocalMachine : DataProtectionScope.CurrentUser;
+            return ProtectedData.Protect(plain, Entropy, scope);
         }
         // Non-Windows CI/dev fallback: obfuscated marker so unit tests can round-trip without Windows DPAPI.
         var prefix = Encoding.UTF8.GetBytes("NONWIN:");
@@ -98,11 +107,12 @@ public class SecureConfigStore
         return combined;
     }
 
-    private static byte[] UnprotectBytes(byte[] stored)
+    private byte[] UnprotectBytes(byte[] stored)
     {
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
         {
-            return ProtectedData.Unprotect(stored, Entropy, DataProtectionScope.CurrentUser);
+            var scope = _useLocalMachine ? DataProtectionScope.LocalMachine : DataProtectionScope.CurrentUser;
+            return ProtectedData.Unprotect(stored, Entropy, scope);
         }
         var prefix = Encoding.UTF8.GetBytes("NONWIN:");
         if (stored.Length >= prefix.Length && stored.AsSpan(0, prefix.Length).SequenceEqual(prefix))

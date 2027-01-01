@@ -8,7 +8,7 @@ on:
 
 jobs:
   build:
-    name: Build & Test Windows Agent
+    name: Build & Package Windows Gateway, Tray & Installer
     runs-on: windows-latest
 
     steps:
@@ -21,12 +21,14 @@ jobs:
           dotnet-version: '8.0.x'
 
       - name: Restore dependencies
-        run: dotnet restore apps/windows-agent/PrintBridgeAgent.sln
+        run: |
+          dotnet restore apps/windows-agent/PrintBridgeAgent.sln
+          dotnet restore apps/windows-agent/PrintBridgeTray/PrintBridgeTray.csproj
 
       - name: Run Windows Agent Tests
         run: dotnet test apps/windows-agent/PrintBridgeAgent.Tests/PrintBridgeAgent.Tests.csproj --no-restore --verbosity normal
 
-      - name: Publish self-contained Windows x64 executable
+      - name: Publish PrintBridgeAgent (win-x64 single-file)
         run: |
           dotnet publish apps/windows-agent/PrintBridgeAgent/PrintBridgeAgent.csproj `
             -c Release `
@@ -35,8 +37,42 @@ jobs:
             -p:PublishSingleFile=true `
             -o apps/windows-agent/dist
 
-      - name: Upload Windows Agent artifact
+      - name: Publish PrintBridgeTray (win-x64 single-file)
+        run: |
+          dotnet publish apps/windows-agent/PrintBridgeTray/PrintBridgeTray.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -o apps/windows-agent/dist-tray
+
+      - name: Package Portable ZIP
+        run: |
+          New-Item -ItemType Directory -Force -Path apps/windows-agent/portable | Out-Null
+          Copy-Item apps/windows-agent/dist/PrintBridgeAgent.exe apps/windows-agent/portable/
+          Copy-Item apps/windows-agent/dist-tray/PrintBridgeTray.exe apps/windows-agent/portable/
+          Copy-Item apps/windows-agent/install-printbridge.ps1 apps/windows-agent/portable/
+          Compress-Archive -Path apps/windows-agent/portable/* -DestinationPath apps/windows-agent/PrintBridge-win-x64-portable.zip -Force
+
+      - name: Compile Inno Setup One-Click Installer
+        run: |
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" apps/windows-agent/installer/PrintBridgeSetup.iss
+
+      - name: Upload Windows Agent standalone artifact
         uses: actions/upload-artifact@v4
         with:
           name: PrintBridgeAgent-win-x64
           path: apps/windows-agent/dist/PrintBridgeAgent.exe
+
+      - name: Upload Windows Portable ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrintBridge-win-x64-portable
+          path: apps/windows-agent/PrintBridge-win-x64-portable.zip
+
+      - name: Upload Windows One-Click Installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrintBridgeSetup-win-x64
+          path: apps/windows-agent/dist-installer/PrintBridgeSetup-win-x64.exe

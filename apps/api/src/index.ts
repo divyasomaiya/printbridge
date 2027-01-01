@@ -33,6 +33,7 @@ export interface Env {
   CF_ACCESS_AUD?: string;
   CF_ACCESS_TEAM_DOMAIN?: string;
   SUPER_ADMIN_EMAILS?: string; // Comma-separated explicit allowlist for Super Admin Access emails
+  ALLOWED_ORIGINS?: string; // Comma-separated CORS allowlist (defaults to same-origin when set; '*' only if unset in dev)
   TURNSTILE_SECRET_KEY?: string; // Optional Cloudflare Turnstile secret for guest upload abuse protection
   DEFAULT_TENANT_ID?: string;
 }
@@ -226,11 +227,12 @@ export class PrintBridgeApi {
     this.printers.set(MOCK_PRINTER_CAPABILITY.id, MOCK_PRINTER_CAPABILITY);
   }
 
-  async getQueueSettings(): Promise<{ queuePaused: boolean; maxCopiesLimit: number }> {
+  async getQueueSettings(): Promise<{ queuePaused: boolean; maxCopiesLimit: number; guestPrintingEnabled: boolean }> {
     if (this.db) {
       try {
         const pausedRow = await this.db.prepare('SELECT value FROM system_settings WHERE key = "queue_paused"').first();
         const copiesRow = await this.db.prepare('SELECT value FROM system_settings WHERE key = "max_copies_limit"').first();
+        const guestRow = await this.db.prepare('SELECT value FROM system_settings WHERE key = "guest_printing_enabled"').first();
 
         // STRICT FAIL-CLOSED SAFETY:
         // Only the exact string "false" can unpause the queue.
@@ -246,18 +248,27 @@ export class PrintBridgeApi {
           }
         }
 
-        return { queuePaused: isPaused, maxCopiesLimit: maxCopies };
+        // In production, guest printing is disabled by default unless explicitly set to 'true'
+        const guestEnabled = guestRow
+          ? guestRow.value === 'true'
+          : !this.isProduction;
+
+        return { queuePaused: isPaused, maxCopiesLimit: maxCopies, guestPrintingEnabled: guestEnabled };
       } catch (dbErr) {
         // FAIL-CLOSED SAFETY:
-        // Any database read failure must strictly fail closed (paused queue)
+        // Any database read failure must strictly fail closed (paused queue, guest disabled)
         console.error('Failed to read system_settings from D1, failing closed:', dbErr);
-        return { queuePaused: true, maxCopiesLimit: 50 };
+        return { queuePaused: true, maxCopiesLimit: 50, guestPrintingEnabled: false };
       }
     }
-    return { queuePaused: this.queuePaused, maxCopiesLimit: this.maxCopiesLimit };
+    return {
+      queuePaused: this.queuePaused,
+      maxCopiesLimit: this.maxCopiesLimit,
+      guestPrintingEnabled: this.isProduction ? false : this.guestPrintingEnabled
+    };
   }
 
-  async setQueueSettings(settings: { queuePaused?: boolean; maxCopiesLimit?: number }): Promise<void> {
+  async setQueueSettings(settings: { queuePaused?: boolean; maxCopiesLimit?: number; guestPrintingEnabled?: boolean }): Promise<void> {
     if (typeof settings.queuePaused === 'boolean') {
       this.queuePaused = settings.queuePaused;
       if (this.db) {
@@ -270,6 +281,13 @@ export class PrintBridgeApi {
       if (this.db) {
         await this.db.prepare('INSERT INTO system_settings (key, value, updated_at) VALUES ("max_copies_limit", ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at')
           .bind(settings.maxCopiesLimit.toString(), Date.now()).run();
+      }
+    }
+    if (typeof settings.guestPrintingEnabled === 'boolean') {
+      this.guestPrintingEnabled = settings.guestPrintingEnabled;
+      if (this.db) {
+        await this.db.prepare('INSERT INTO system_settings (key, value, updated_at) VALUES ("guest_printing_enabled", ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at')
+          .bind(settings.guestPrintingEnabled ? 'true' : 'false', Date.now()).run();
       }
     }
   }
@@ -1403,9 +1421,19 @@ export default {
       api = cachedDevApi;
     }
 
+    const reqOrigin = request.headers.get('Origin') || '';
+    const allowedList = (env.ALLOWED_ORIGINS || '')
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean);
+    const corsOrigin = allowedList.length > 0
+      ? (allowedList.includes(reqOrigin) ? reqOrigin : allowedList[0])
+      : (isProd ? 'null' : '*');
+
     const headers = {
       'Content-Type': 'application/json',
-      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Origin': corsOrigin,
+      'Vary': 'Origin',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Agent-Key, Cf-Access-Jwt-Assertion, Cf-Access-Authenticated-User-Email'
     };
@@ -1478,6 +1506,16 @@ export default {
           if (!guestName) {
             return new Response(JSON.stringify({ error: 'Name is required to submit a print job.' }), {
               status: 400,
+              headers
+            });
+          }
+        }
+
+        if (!isAuthenticated) {
+          const qSettings = await api.getQueueSettings();
+          if (!qSettings.guestPrintingEnabled) {
+            return new Response(JSON.stringify({ error: 'Guest printing is disabled. Please sign in with your Staff ID.' }), {
+              status: 403,
               headers
             });
           }

@@ -1,3 +1,5 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using PrintBridgeAgent.Models;
 using PrintBridgeAgent.Security;
 using PrintBridgeAgent.Spooler;
@@ -8,6 +10,27 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        bool runService = args.Contains("--service");
+        if (runService)
+        {
+            using var serviceMutex = new Mutex(true, @"Global\PrintBridgeGatewayAgent_SingleInstance", out bool createdNew);
+            if (!createdNew)
+            {
+                Console.WriteLine("Another PrintBridgeGateway service instance is already running.");
+                return 1;
+            }
+
+            var builder = Host.CreateApplicationBuilder(args);
+            builder.Services.AddWindowsService(options =>
+            {
+                options.ServiceName = "PrintBridgeGateway";
+            });
+            builder.Services.AddHostedService<GatewayBackgroundService>();
+            var host = builder.Build();
+            await host.RunAsync();
+            return 0;
+        }
+
         Console.WriteLine("=================================================");
         Console.WriteLine("  Print Bridge by DTC — Windows Print Gateway    ");
         Console.WriteLine("=================================================");

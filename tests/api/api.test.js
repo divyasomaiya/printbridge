@@ -745,3 +745,54 @@ const TEST_ADMIN_PASSWORD = 'super-secret-admin-pw';
     strict_1.default.equal(csvRes.status, 200);
     strict_1.default.match(csvRes.headers.get('Content-Type') || '', /text\/csv/);
 });
+(0, node_test_1.default)('Phase 4.3: restricted CORS honors ALLOWED_ORIGINS and fails closed in production', async () => {
+    const env = {
+        ENVIRONMENT: 'production',
+        ALLOWED_ORIGINS: 'https://print.dtc.example',
+        GATEWAY_API_KEY: TEST_AGENT_KEY,
+        ADMIN_PASSWORD: TEST_ADMIN_PASSWORD,
+        DB: { prepare: () => ({ bind() { return this; }, async first() { return null; }, async all() { return { results: [] }; }, async run() { return { meta: { changes: 1 } }; } }) },
+        STORAGE: { async put() { }, async get() { return null; }, async delete() { } }
+    };
+    const allowedRes = await index_js_1.default.fetch(new Request('https://print.dtc.example/api/printers', {
+        headers: { Origin: 'https://print.dtc.example' }
+    }), env);
+    strict_1.default.equal(allowedRes.headers.get('Access-Control-Allow-Origin'), 'https://print.dtc.example');
+    const evilRes = await index_js_1.default.fetch(new Request('https://print.dtc.example/api/printers', {
+        headers: { Origin: 'https://evil.example' }
+    }), env);
+    strict_1.default.notEqual(evilRes.headers.get('Access-Control-Allow-Origin'), 'https://evil.example');
+    strict_1.default.notEqual(evilRes.headers.get('Access-Control-Allow-Origin'), '*');
+});
+(0, node_test_1.default)('Phase 4.3: production disables guest printing by default unless explicitly enabled', async () => {
+    const mockD1 = {
+        prepare: () => ({
+            bind() { return this; },
+            async first() { return null; },
+            async all() { return { results: [] }; },
+            async run() { return { meta: { changes: 1 } }; }
+        })
+    };
+    const mockR2 = { async put() { }, async get() { return null; }, async delete() { } };
+    const prodEnv = {
+        ENVIRONMENT: 'production',
+        GATEWAY_API_KEY: TEST_AGENT_KEY,
+        ADMIN_PASSWORD: TEST_ADMIN_PASSWORD,
+        DB: mockD1,
+        STORAGE: mockR2
+    };
+    const guestRes = await index_js_1.default.fetch(new Request('https://example.com/api/jobs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            guestName: 'Guest',
+            printerId: 'hp-laserjet-m1136',
+            filename: 'test.pdf',
+            fileBase64: btoa('%PDF-1.4\n'),
+            settings: defaultSettings
+        })
+    }), prodEnv);
+    strict_1.default.equal(guestRes.status, 403);
+    const body = await guestRes.json();
+    strict_1.default.match(body.error || '', /Guest printing is disabled/i);
+});

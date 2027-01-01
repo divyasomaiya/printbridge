@@ -853,6 +853,63 @@ test('Phase 3.1 Batch 3: HTTP routes enforce auth on staff, heartbeat, history, 
   assert.match(csvRes.headers.get('Content-Type') || '', /text\/csv/);
 });
 
+test('Phase 4.3: restricted CORS honors ALLOWED_ORIGINS and fails closed in production', async () => {
+  const env = {
+    ENVIRONMENT: 'production',
+    ALLOWED_ORIGINS: 'https://print.dtc.example',
+    GATEWAY_API_KEY: TEST_AGENT_KEY,
+    ADMIN_PASSWORD: TEST_ADMIN_PASSWORD,
+    DB: { prepare: () => ({ bind() { return this; }, async first() { return null; }, async all() { return { results: [] }; }, async run() { return { meta: { changes: 1 } }; } }) },
+    STORAGE: { async put() {}, async get() { return null; }, async delete() {} }
+  };
+
+  const allowedRes = await workerHandler.fetch(new Request('https://print.dtc.example/api/printers', {
+    headers: { Origin: 'https://print.dtc.example' }
+  }), env);
+  assert.equal(allowedRes.headers.get('Access-Control-Allow-Origin'), 'https://print.dtc.example');
+
+  const evilRes = await workerHandler.fetch(new Request('https://print.dtc.example/api/printers', {
+    headers: { Origin: 'https://evil.example' }
+  }), env);
+  assert.notEqual(evilRes.headers.get('Access-Control-Allow-Origin'), 'https://evil.example');
+  assert.notEqual(evilRes.headers.get('Access-Control-Allow-Origin'), '*');
+});
+
+test('Phase 4.3: production disables guest printing by default unless explicitly enabled', async () => {
+  const mockD1 = {
+    prepare: () => ({
+      bind() { return this; },
+      async first() { return null; },
+      async all() { return { results: [] }; },
+      async run() { return { meta: { changes: 1 } }; }
+    })
+  };
+  const mockR2 = { async put() {}, async get() { return null; }, async delete() {} };
+  const prodEnv = {
+    ENVIRONMENT: 'production',
+    GATEWAY_API_KEY: TEST_AGENT_KEY,
+    ADMIN_PASSWORD: TEST_ADMIN_PASSWORD,
+    DB: mockD1,
+    STORAGE: mockR2
+  };
+
+  const guestRes = await workerHandler.fetch(new Request('https://example.com/api/jobs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      guestName: 'Guest',
+      printerId: 'hp-laserjet-m1136',
+      filename: 'test.pdf',
+      fileBase64: btoa('%PDF-1.4\n'),
+      settings: defaultSettings
+    })
+  }), prodEnv);
+  assert.equal(guestRes.status, 403);
+  const body = await guestRes.json() as any;
+  assert.match(body.error || '', /Guest printing is disabled/i);
+});
+
+
 
 
 
