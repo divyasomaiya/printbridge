@@ -16,9 +16,10 @@
 - **Staging R2**: `print-bridge-documents-staging` — private access, **2-day** `delete-temp-documents` + **7-day** `abort-incomplete-multipart` lifecycle rules active.
 - **Staging Queue**: `queue_paused=true`, `max_copies_limit=5`, `mock-printer-test` only.
 
-## Immediate Staging Blockers (Before Authenticated E2E Tests)
-1. **Missing staging secrets**: `ADMIN_PASSWORD`, `GATEWAY_API_KEY`, and `EMPLOYEE_AUTH_SECRET` are not yet set on `print-bridge-api-staging`.
-2. **Restricted staging access**: No Cloudflare Access Zero Trust application is attached to `https://print-bridge-api-staging.yapxyz19.workers.dev` yet.
+## Immediate Staging Status & Remaining Blockers
+- **Staging secrets (`ADMIN_PASSWORD`, `EMPLOYEE_AUTH_SECRET`, rotated `GATEWAY_API_KEY`)**: **Configured & verified** (2026-12-28).
+1. **Restricted staging access**: Optional Cloudflare Access Zero Trust policy is not yet attached to `https://print-bridge-api-staging.yapxyz19.workers.dev`.
+2. **Local PC4 one-time setup**: Run `PrintBridgeAgent.exe --setup` locally on PC4 (`docs/WINDOWS_SETUP_WIZARD.md`) and register Task Scheduler auto-start (`docs/PC4_SERVICE_SETUP.md`).
 
 ## Remaining Production Blockers
 1. **Distributed rate limiting**: Configure Cloudflare Free WAF Rate Limiting rules on `/api/jobs` and `/api/admin/login`.

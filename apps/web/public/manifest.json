@@ -1,0 +1,9 @@
+{
+  "name": "PrintBridge by DTC",
+  "short_name": "PrintBridge",
+  "description": "Cloud printing from any device to the DTC office printer.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f1f3f4",
+  "theme_color": "#1a73e8"
+}
