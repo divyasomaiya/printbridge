@@ -167,6 +167,7 @@ export class PrintBridgeApi {
   private printers: Map<string, PrinterCapability> = new Map();
   private staffUsers: Map<string, StaffUser & { passwordHash: string; passwordSalt: string; tokenVersion: number; tenantId: string }> = new Map();
   private gateways: Map<string, GatewayStatus> = new Map();
+  private rateLimitHits: Map<string, number[]> = new Map();
   private gatewayApiKey?: string;
   private employeeAuthSecret?: string;
   private adminPassword?: string;
@@ -388,6 +389,36 @@ export class PrintBridgeApi {
 
     const token = await this.createSessionToken('admin123', 'admin@office.local', true);
     return { success: true, token };
+  }
+
+  async checkRateLimit(bucketKey: string, maxRequests: number, windowMs: number): Promise<boolean> {
+    const cutoff = Date.now() - windowMs;
+    if (this.db) {
+      try {
+        const row: any = await this.db.prepare(
+          "SELECT COUNT(*) as cnt FROM audit_logs WHERE event_type = 'rate_limit' AND actor = ? AND created_at > ?"
+        ).bind(bucketKey, cutoff).first();
+        return Number(row?.cnt ?? 0) < maxRequests;
+      } catch {
+        return true;
+      }
+    }
+    const list = (this.rateLimitHits.get(bucketKey) || []).filter(ts => ts > cutoff);
+    this.rateLimitHits.set(bucketKey, list);
+    return list.length < maxRequests;
+  }
+
+  async recordRateLimitHit(bucketKey: string, details: string): Promise<void> {
+    const now = Date.now();
+    if (this.db) {
+      await this.db.prepare(
+        "INSERT INTO audit_logs (id, tenant_id, event_type, job_id, actor, details, created_at) VALUES (?, ?, 'rate_limit', NULL, ?, ?, ?)"
+      ).bind(`rl_${crypto.randomUUID().slice(0, 12)}`, this.defaultTenantId, bucketKey, details, now).run().catch(() => {});
+      return;
+    }
+    const list = this.rateLimitHits.get(bucketKey) || [];
+    list.push(now);
+    this.rateLimitHits.set(bucketKey, list);
   }
 
   async authenticateEmployee(headers: Headers): Promise<AuthContext> {
@@ -1646,8 +1677,14 @@ export default {
     try {
       // Admin Login: Username 'admin123' + password
       if (url.pathname === '/api/admin/login' && request.method === 'POST') {
+        const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
+        const bucket = `admin_login:${clientIp}`;
+        if (!(await api.checkRateLimit(bucket, 10, 15 * 60 * 1000))) {
+          return new Response(JSON.stringify({ success: false, error: 'Too many failed login attempts. Please wait 15 minutes.' }), { status: 429, headers });
+        }
         const body: any = await request.json();
         const res = await api.adminLogin(body.username, body.password);
+        if (!res.success) await api.recordRateLimitHit(bucket, 'admin_login_failed');
         return new Response(JSON.stringify(res), {
           status: res.success ? 200 : 401,
           headers
@@ -1828,8 +1865,14 @@ export default {
       // ---- Phase 3.1 Batch 3: Staff, Heartbeat, History & CSV Export HTTP Routes ----
 
       if (url.pathname === '/api/staff/login' && request.method === 'POST') {
+        const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
+        const bucket = `staff_login:${clientIp}`;
+        if (!(await api.checkRateLimit(bucket, 15, 15 * 60 * 1000))) {
+          return new Response(JSON.stringify({ success: false, error: 'Too many failed login attempts. Please wait 15 minutes.' }), { status: 429, headers });
+        }
         const body: any = await request.json();
         const res = await api.staffLogin(body.staffId, body.password);
+        if (!res.success) await api.recordRateLimitHit(bucket, 'staff_login_failed');
         return new Response(JSON.stringify(res), { status: res.success ? 200 : 401, headers });
       }
 

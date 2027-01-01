@@ -68,13 +68,16 @@ Config file: `apps/api/wrangler.toml`
 - **Existing Bindings (Unchanged):**
   - D1: `print-bridge-d1-staging` (`090f9c11-b624-496f-9107-36e0ba752453`)
   - R2: `print-bridge-documents-staging` (private, 2-day `delete-temp-documents` + 7-day `abort-incomplete-multipart`)
-- **Schema Changes:** **None required** (`0001_init.sql`, `0001_staging_seed.sql`, and `0002_phase3_1_staff_and_retention.sql` are already applied; backward-compatible with existing 8 tables).
+- **Schema Changes:** **None required** (`0001_init.sql`, `0001_staging_seed.sql`, and `0002_phase3_1_staff_and_retention.sql` are already applied; `document_deleted_at` and `audit_logs` columns match existing schema).
+- **Backward Compatibility & Ordering:**
+  - Phase 4.7.2 `PrintBridgeAgent.exe` requires `{ success: true, authorized: true, replayed: false }` on `/api/agent/status` and `POST /api/agent/reconcile`. **Deploy `print-bridge-api-staging` BEFORE running Phase 4.7.2 `PrintBridgeAgent.exe` on PC4.**
 - **Credential & Queue Preservation:**
   - Existing secrets (`ADMIN_PASSWORD`, `EMPLOYEE_AUTH_SECRET`, `GATEWAY_API_KEY`) are preserved on `print-bridge-api-staging` (do **not** rotate).
   - Existing `system_settings` (`queue_paused=true`, `max_copies_limit=5`, `guest_printing_enabled=true`) are preserved.
-  - Note: In **production** (`ENVIRONMENT=production`), `getQueueSettings()` now requires BOTH `env.GUEST_PRINTING_ENABLED === 'true'` AND D1 `guest_printing_enabled === 'true'`, so a stale D1 row cannot unexpectedly open public guest printing.
+  - Note: In **production** (`ENVIRONMENT=production`), `getQueueSettings()` requires BOTH `env.GUEST_PRINTING_ENABLED === 'true'` AND D1 `guest_printing_enabled === 'true'`, so a stale D1 row cannot unexpectedly open public guest printing.
 - **Rate Limiting & Access Note (`workers.dev`):**
-  - Cloudflare Free WAF Rate Limiting rules require a custom domain (proxied zone on Cloudflare DNS) and do **not** apply to bare `*.workers.dev` hostnames. For staging on `print-bridge-api-staging.yapxyz19.workers.dev`, attach a Cloudflare Access policy (Free tier) or promote to a proxied custom domain before production.
+  - Application-level D1-backed brute-force rate limiting (`audit_logs` `event_type='rate_limit'`) is active on `/api/admin/login` (10 failures / 15m -> `429`) and `/api/staff/login` (15 failures / 15m -> `429`), working on `*.workers.dev` free tier without paid KV/WAF.
+  - Cloudflare Free WAF Rate Limiting rules require a proxied custom domain (not `workers.dev`). For staging on `print-bridge-api-staging.yapxyz19.workers.dev`, attach a Cloudflare Access policy (Free tier) if desired.
 - **Deploy Command (after explicit owner approval):**
   ```bash
   cd apps/api
@@ -86,6 +89,6 @@ Config file: `apps/api/wrangler.toml`
   3. Verify deployed Worker version ID via `npx wrangler deployments list --config apps/api/wrangler.staging.toml`.
 - **Rollback Command:**
   ```bash
-  npx wrangler rollback --config apps/api/wrangler.staging.toml
+  npx wrangler rollback d8d57923-4722-4021-9168-066086a2210e --config apps/api/wrangler.staging.toml
   ```
-  *(Reverts immediately to the previous `d8d57923-4722-4021-9168-066086a2210e` deployment without touching D1 or R2.)*
+  *(Reverts immediately to the currently deployed `d8d57923-4722-4021-9168-066086a2210e` deployment without touching D1 or R2.)*

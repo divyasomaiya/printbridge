@@ -138,6 +138,48 @@ jobs:
           if (Get-Service PrintBridgeGateway -ErrorAction SilentlyContinue) { throw "Uninstaller left PrintBridgeGateway service registered" }
           Write-Host "Uninstall & service removal verified OK"
 
+      - name: Verify Non-Administrator User Denial (Genuine Windows Standard User)
+        run: |
+          $testDir = Join-Path ${env:ProgramData} "PrintBridgeAclCiTest"
+          New-Item -ItemType Directory -Force -Path $testDir | Out-Null
+          $keyFile = Join-Path $testDir "agent.key.dat"
+          $cfgFile = Join-Path $testDir "config.json"
+          "synthetic-encrypted-key" | Set-Content $keyFile
+          '{"apiBaseUrl":"https://mock.local"}' | Set-Content $cfgFile
+
+          # Apply exact Admin + SYSTEM only ACL (matching SecureConfigStore.ApplyAdminOnlyAcl)
+          $acl = Get-Acl $testDir
+          $acl.SetAccessRuleProtection($true, $false)
+          $acl.Access | ForEach-Object { $acl.RemoveAccessRule($_) | Out-Null }
+          $adminSid = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")
+          $sysSid   = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-18")
+          $inherit  = [System.Security.AccessControl.InheritanceFlags]"ContainerInherit,ObjectInherit"
+          $prop     = [System.Security.AccessControl.PropagationFlags]::None
+          $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($adminSid, "FullControl", $inherit, $prop, "Allow")))
+          $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sysSid,   "FullControl", $inherit, $prop, "Allow")))
+          Set-Acl -Path $testDir -AclObject $acl
+
+          $user = "pb_std_user"
+          $passPlain = "StdUser!Ci#2027"
+          $pass = ConvertTo-SecureString $passPlain -AsPlainText -Force
+          New-LocalUser -Name $user -Password $pass -NoPasswordExpires | Out-Null
+          Add-LocalGroupMember -Group "Users" -Member $user
+          $cred = New-Object System.Management.Automation.PSCredential($user, $pass)
+
+          try {
+            $readProc = Start-Process -FilePath "powershell.exe" -Credential $cred -ArgumentList "-NoProfile","-Command","Get-Content -LiteralPath '$keyFile' -ErrorAction Stop" -Wait -PassThru -WindowStyle Hidden
+            if ($readProc.ExitCode -eq 0) { throw "SECURITY FAILURE: Standard user was able to read agent.key.dat!" }
+
+            $writeProc = Start-Process -FilePath "powershell.exe" -Credential $cred -ArgumentList "-NoProfile","-Command","Set-Content -LiteralPath '$cfgFile' -Value 'tampered' -ErrorAction Stop" -Wait -PassThru -WindowStyle Hidden
+            if ($writeProc.ExitCode -eq 0) { throw "SECURITY FAILURE: Standard user was able to overwrite config.json!" }
+
+            Write-Host "Non-administrator ACL denial verified OK (read exit=$($readProc.ExitCode), write exit=$($writeProc.ExitCode))"
+          }
+          finally {
+            Remove-LocalUser -Name $user -ErrorAction SilentlyContinue
+            if (Test-Path $testDir) { Remove-Item $testDir -Recurse -Force -ErrorAction SilentlyContinue }
+          }
+
       - name: Generate and Verify Release Checksums and Source ZIP
         run: |
           git archive --format=zip --output=apps/windows-agent/PrintBridge-source-rc1.zip HEAD

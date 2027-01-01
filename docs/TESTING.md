@@ -17,9 +17,9 @@ node --test tests/**/*.test.js
 dotnet test apps/windows-agent/PrintBridgeAgent.Tests/PrintBridgeAgent.Tests.csproj
 ```
 
-## Current Test Counts (Phase 4.7.1)
-- **Node.js / TypeScript**: **47 passed, 0 failed** (`tests/api/api.test.js`, `tests/e2e/e2e.test.js`, `tests/preview/pdf-composer.test.js`, `tests/renderers/renderers.test.js`, `tests/shared/shared.test.js`)
-- **.NET xUnit**: **19 passed, 0 failed** (`apps/windows-agent/PrintBridgeAgent.Tests/PrintBridgeAgent.Tests.csproj`)
+## Current Test Counts (Phase 4.7.2)
+- **Node.js / TypeScript**: **49 passed, 0 failed** (`tests/api/api.test.js`, `tests/e2e/e2e.test.js`, `tests/preview/pdf-composer.test.js`, `tests/renderers/renderers.test.js`, `tests/shared/shared.test.js` — includes real `node:sqlite` D1 schema & rate-limit tests)
+- **.NET xUnit**: **20 passed, 0 failed** (`apps/windows-agent/PrintBridgeAgent.Tests/PrintBridgeAgent.Tests.csproj`)
 
 ## Continuous Integration
 - `.github/workflows/ci-node.yml`: Runs TypeScript builds and Node.js tests on `ubuntu-latest`.

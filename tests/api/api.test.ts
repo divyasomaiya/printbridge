@@ -1349,6 +1349,45 @@ test('Phase 4.7.2: real SQLite D1 schema executes 0001_init + 0001_staging_seed 
   assert.equal(r2Store.has(j1.r2StorageKey), false);
 });
 
+test('Phase 4.7.2: D1-backed brute-force rate limit returns 429 after 10 failed admin login attempts', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const sqlite = new DatabaseSync(':memory:');
+  const migDir = path.resolve(process.cwd(), 'apps/api/migrations');
+  sqlite.exec(fs.readFileSync(path.join(migDir, '0001_init.sql'), 'utf8'));
+  sqlite.exec(fs.readFileSync(path.join(migDir, '0001_staging_seed.sql'), 'utf8'));
+  const wrapStmt = (sql: string, bound: any[]) => ({
+    bind: (...args: any[]) => wrapStmt(sql, args),
+    async first() { return sqlite.prepare(sql).get(...bound) ?? null; },
+    async all() { return { results: sqlite.prepare(sql).all(...bound) }; },
+    async run() { const info = sqlite.prepare(sql).run(...bound); return { meta: { changes: Number(info.changes ?? 0) } }; }
+  });
+  const env = {
+    ENVIRONMENT: 'staging',
+    GATEWAY_API_KEY: TEST_AGENT_KEY,
+    ADMIN_PASSWORD: TEST_ADMIN_PASSWORD,
+    DB: { prepare: (sql: string) => wrapStmt(sql, []) },
+    STORAGE: { async put() {}, async get() { return null; }, async delete() {} }
+  };
+
+  for (let i = 0; i < 10; i++) {
+    const res = await workerHandler.fetch(new Request('https://example.com/api/admin/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.42' },
+      body: JSON.stringify({ username: 'admin123', password: 'wrong' })
+    }), env);
+    assert.equal(res.status, 401);
+  }
+
+  const blocked = await workerHandler.fetch(new Request('https://example.com/api/admin/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.42' },
+    body: JSON.stringify({ username: 'admin123', password: TEST_ADMIN_PASSWORD })
+  }), env);
+  assert.equal(blocked.status, 429);
+});
+
 
 
 

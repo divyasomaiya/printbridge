@@ -5,15 +5,16 @@
 Continue PrintBridge by DTC on branch feat/print-bridge-mvp-11127241142862166970.
 Read START_HERE.md, AGENTS.md, docs/CURRENT_STATUS.md, docs/CARRY_FORWARD.md, and docs/PC4_ACCEPTANCE_CHECKLIST.md first.
 
-Current state (after Phase 4.7.1):
-- Replay-safe duplicate prevention: updateJobStatus() validates lease/expiry before replay checks and returns authorized:true/replayed:false vs authorized:false/replayed:true; AgentWorker.AuthorizeSpoolingAsync() validates the JSON payload before any handoff; lost completion acks persist pending-reconciliation.json and reconcile via POST /api/agent/reconcile without re-printing.
-- Document retention & safe cancel: terminal documents are retained 48 minutes (never deleted immediately on cancel/complete); late completions preserve 48m; failed R2 deletes keep the DB key for retry; cancelJob() returns 409 TOO_LATE_TO_CANCEL for spooling.
-- Packaged PDFium --self-test & CI lifecycle: offline --self-test verified on standalone, portable, and installed packages on windows-latest CI alongside service start/stop/restart, qfailure recovery, config-preserving upgrade, and uninstall.
-- Production guest guard: getQueueSettings() requires BOTH GUEST_PRINTING_ENABLED=true and D1 'true' in production.
-- Live staging (https://print-bridge-api-staging.yapxyz19.workers.dev): queue_paused=true (verified 2 Jan 2027), mock-printer-test only; Phase 4.7.1 staging deploy/rollback plan is in docs/DEPLOYMENT_RUNBOOK.md Section 4 (awaiting owner approval).
+Current state (after Phase 4.7.2):
+- Real SQLite D1 schema verified: cleanupExpired uses document_deleted_at, audit_logs uses actual 0001_init columns, and system_settings uses single quotes; tested via node:sqlite against 0001_init + 0001_staging_seed + 0002 migrations.
+- PDFium alpha-over-white compositing: PdfiumDocumentPrinter composites transparent backgrounds over white and verifies both content and white background pixels in --self-test.
+- Windows CI non-admin test: genuine standard user (pb_std_user) denied read/write on protected config.json & agent.key.dat.
+- D1-backed login rate limiting: /api/admin/login and /api/staff/login enforce 429 brute-force protection via D1 audit_logs on workers.dev free tier.
+- Consolidated acceptance matrix: docs/RELEASE_ACCEPTANCE_MATRIX.md.
+- Live staging (https://print-bridge-api-staging.yapxyz19.workers.dev, Version d8d57923-4722-4021-9168-066086a2210e): queue_paused=true (verified 2 Jan 2027); deploy Phase 4.7.2 API BEFORE running Phase 4.7.2 PrintBridgeAgent.exe on PC4 (docs/DEPLOYMENT_RUNBOOK.md Section 4).
 
 Next objectives (after owner staging deploy approval + PC4 Stage 1 Mock Acceptance):
-1. Deploy Phase 4.7.1 API changes to staging (with owner approval) per docs/DEPLOYMENT_RUNBOOK.md Section 4 and verify non-printing smoke tests.
+1. Deploy Phase 4.7.2 API changes to staging (with owner approval) per docs/DEPLOYMENT_RUNBOOK.md Section 4 and verify non-printing smoke tests.
 2. Complete PC4 Stage 1 Mock Acceptance (mandatory SHA256 check, install, heartbeat, reboot recovery) per docs/PC4_ACCEPTANCE_CHECKLIST.md.
 3. Obtain separate owner approval for Stage 2 attended 1-page physical print test on HP LaserJet Professional M1136 MFP (docs/PHYSICAL_PRINT_TEST_PLAN.md).
 

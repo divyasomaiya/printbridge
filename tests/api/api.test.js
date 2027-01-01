@@ -1197,3 +1197,39 @@ const TEST_ADMIN_PASSWORD = 'super-secret-admin-pw';
     strict_1.default.ok(rowAfterOk.document_deleted_at > 0);
     strict_1.default.equal(r2Store.has(j1.r2StorageKey), false);
 });
+(0, node_test_1.default)('Phase 4.7.2: D1-backed brute-force rate limit returns 429 after 10 failed admin login attempts', async () => {
+    const { DatabaseSync } = await Promise.resolve().then(() => __importStar(require('node:sqlite')));
+    const fs = await Promise.resolve().then(() => __importStar(require('node:fs')));
+    const path = await Promise.resolve().then(() => __importStar(require('node:path')));
+    const sqlite = new DatabaseSync(':memory:');
+    const migDir = path.resolve(process.cwd(), 'apps/api/migrations');
+    sqlite.exec(fs.readFileSync(path.join(migDir, '0001_init.sql'), 'utf8'));
+    sqlite.exec(fs.readFileSync(path.join(migDir, '0001_staging_seed.sql'), 'utf8'));
+    const wrapStmt = (sql, bound) => ({
+        bind: (...args) => wrapStmt(sql, args),
+        async first() { return sqlite.prepare(sql).get(...bound) ?? null; },
+        async all() { return { results: sqlite.prepare(sql).all(...bound) }; },
+        async run() { const info = sqlite.prepare(sql).run(...bound); return { meta: { changes: Number(info.changes ?? 0) } }; }
+    });
+    const env = {
+        ENVIRONMENT: 'staging',
+        GATEWAY_API_KEY: TEST_AGENT_KEY,
+        ADMIN_PASSWORD: TEST_ADMIN_PASSWORD,
+        DB: { prepare: (sql) => wrapStmt(sql, []) },
+        STORAGE: { async put() { }, async get() { return null; }, async delete() { } }
+    };
+    for (let i = 0; i < 10; i++) {
+        const res = await index_js_1.default.fetch(new Request('https://example.com/api/admin/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.42' },
+            body: JSON.stringify({ username: 'admin123', password: 'wrong' })
+        }), env);
+        strict_1.default.equal(res.status, 401);
+    }
+    const blocked = await index_js_1.default.fetch(new Request('https://example.com/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.42' },
+        body: JSON.stringify({ username: 'admin123', password: TEST_ADMIN_PASSWORD })
+    }), env);
+    strict_1.default.equal(blocked.status, 429);
+});
