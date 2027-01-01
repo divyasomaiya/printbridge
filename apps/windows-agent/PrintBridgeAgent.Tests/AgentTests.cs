@@ -518,6 +518,59 @@ public class AgentTests
         }
     }
 
+    [Fact]
+    public async Task AgentWorker_PreservesReconciliationOn404Or409OrMalformed200()
+    {
+        foreach (var mode in new[] { "404", "409", "malformed" })
+        {
+            var tempRoot = Path.Combine(Path.GetTempPath(), "pb_rec_preserve_" + Guid.NewGuid());
+            try
+            {
+                var mockSpooler = new MockSpooler();
+                var handler1 = new MockHttpMessageHandler { FailCompletedStatus = true };
+                var config = new AgentConfig("http://mock-api.local", "test-key", "pc4", "MockPrinter", tempRoot, 1, false, true);
+                var worker1 = new AgentWorker(config, mockSpooler, new HttpClient(handler1) { BaseAddress = new Uri("http://mock-api.local") });
+                await worker1.ProcessNextJobAsync();
+                Assert.True(File.Exists(worker1.ReconciliationPath));
+
+                var handler2 = new MockHttpMessageHandler { NoClaim = true, ReconcileMode = mode };
+                var worker2 = new AgentWorker(config, mockSpooler, new HttpClient(handler2) { BaseAddress = new Uri("http://mock-api.local") });
+                await worker2.ReconcilePendingOutcomesAsync();
+
+                Assert.True(File.Exists(worker2.ReconciliationPath), $"Reconciliation record must NOT be discarded on {mode}");
+            }
+            finally
+            {
+                if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task AgentWorker_PromotesInflightCrashMarkerWithoutResubmitting()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "pb_inflight_" + Guid.NewGuid());
+        try
+        {
+            var mockSpooler = new MockSpooler();
+            var config = new AgentConfig("http://mock-api.local", "test-key", "pc4", "MockPrinter", tempRoot, 1, false, true);
+            var worker = new AgentWorker(config, mockSpooler, new HttpClient(new MockHttpMessageHandler { NoClaim = true }) { BaseAddress = new Uri("http://mock-api.local") });
+
+            // Simulate process crash right after spooler handoff (inflight marker left on disk)
+            Directory.CreateDirectory(tempRoot);
+            File.WriteAllText(worker.ReconciliationPath + ".inflight.json",
+                "{\"JobId\":\"job_crash_99\",\"AgentId\":\"pc4\",\"LeaseToken\":\"lease_99\",\"Outcome\":\"failed\",\"StatusMessage\":\"Inflight\",\"RecordedAtUtc\":\"2027-01-01T00:00:00Z\"}");
+
+            await worker.ProcessNextJobAsync();
+            Assert.Empty(mockSpooler.DriverJobs); // Never resubmitted
+            Assert.False(File.Exists(worker.ReconciliationPath + ".inflight.json"));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
+        }
+    }
+
     private static byte[] BuildMinimalVectorPdf(int widthPt, int heightPt)
     {
         string stream = "0 0 0 rg 50 50 200 80 re f";
@@ -565,6 +618,7 @@ public class MockHttpMessageHandler : HttpMessageHandler
     public string? LastReportedStatus { get; private set; }
     public string? LastReportedMessage { get; private set; }
     public bool NoClaim { get; set; } = false;
+    public string? ReconcileMode { get; set; }
     public List<string> ReconciledJobs { get; } = new();
 
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -620,10 +674,18 @@ public class MockHttpMessageHandler : HttpMessageHandler
             var body = request.Content?.ReadAsStringAsync().Result ?? "";
             using var doc = System.Text.Json.JsonDocument.Parse(body);
             string jid = doc.RootElement.TryGetProperty("jobId", out var j) ? (j.GetString() ?? "") : "";
+            string outcome = doc.RootElement.TryGetProperty("outcome", out var o) ? (o.GetString() ?? "completed") : "completed";
             ReconciledJobs.Add(jid);
+            if (ReconcileMode == "404")
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.NotFound) { Content = new StringContent("{\"error\":\"Not found\"}", Encoding.UTF8, "application/json") });
+            if (ReconcileMode == "409")
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.Conflict) { Content = new StringContent("{\"error\":\"Conflict\"}", Encoding.UTF8, "application/json") });
+            if (ReconcileMode == "malformed")
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("{\"success\":true}", Encoding.UTF8, "application/json") });
+
             return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
-                Content = new StringContent("{\"success\":true,\"reconciled\":true}", Encoding.UTF8, "application/json")
+                Content = new StringContent($"{{\"success\":true,\"reconciled\":true,\"jobId\":\"{jid}\",\"status\":\"{outcome}\"}}", Encoding.UTF8, "application/json")
             });
         }
 

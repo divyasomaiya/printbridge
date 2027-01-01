@@ -78,6 +78,12 @@ Config file: `apps/api/wrangler.toml`
 - **Rate Limiting & Access Note (`workers.dev`):**
   - Application-level D1-backed brute-force rate limiting (`audit_logs` `event_type='rate_limit'`) is active on `/api/admin/login` (10 failures / 15m -> `429`) and `/api/staff/login` (15 failures / 15m -> `429`), working on `*.workers.dev` free tier without paid KV/WAF.
   - Cloudflare Free WAF Rate Limiting rules require a proxied custom domain (not `workers.dev`). For staging on `print-bridge-api-staging.yapxyz19.workers.dev`, attach a Cloudflare Access policy (Free tier) if desired.
+- **Predeployment Verification (Read-Only, Capture Active Version First):**
+  ```bash
+  cd apps/api
+  npx wrangler deployments list --config wrangler.staging.toml
+  ```
+  Record the active **Worker Version ID** (observed on 2 Jan 2027: `63e9836b-7baa-4191-9a13-67549f682e02`; note that Wrangler Deployment IDs differ from Worker Version IDs—use the Version ID for `wrangler rollback`).
 - **Deploy Command (after explicit owner approval):**
   ```bash
   cd apps/api
@@ -86,9 +92,9 @@ Config file: `apps/api/wrangler.toml`
 - **Non-Printing Smoke Tests & Version Check (safe while queue is paused):**
   1. `curl -s https://print-bridge-api-staging.yapxyz19.workers.dev/api/printers` -> confirms `mock-printer-test` only (no physical printer).
   2. `curl -s -o /dev/null -w "%{http_code}" https://print-bridge-api-staging.yapxyz19.workers.dev/api/admin/staff` -> confirms `401`.
-  3. Verify deployed Worker version ID via `npx wrangler deployments list --config apps/api/wrangler.staging.toml`.
+  3. Verify the new active Worker Version ID via `npx wrangler deployments list --config wrangler.staging.toml`.
 - **Rollback Command:**
   ```bash
-  npx wrangler rollback d8d57923-4722-4021-9168-066086a2210e --config apps/api/wrangler.staging.toml
+  npx wrangler rollback <CAPTURED_PREDEPLOY_VERSION_ID> --config apps/api/wrangler.staging.toml
   ```
-  *(Reverts immediately to the currently deployed `d8d57923-4722-4021-9168-066086a2210e` deployment without touching D1 or R2.)*
+  *(For example, `63e9836b-7baa-4191-9a13-67549f682e02` if that was the active predeployment Worker Version ID. Reverts immediately without touching D1 or R2.)*

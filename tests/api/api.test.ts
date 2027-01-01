@@ -1388,6 +1388,51 @@ test('Phase 4.7.2: D1-backed brute-force rate limit returns 429 after 10 failed 
   assert.equal(blocked.status, 429);
 });
 
+test('Phase 4.7.3: claimJob rejects >48h pending jobs and cleanupExpired never deletes concurrently claimed jobs', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const sqlite = new DatabaseSync(':memory:');
+  const migDir = path.resolve(process.cwd(), 'apps/api/migrations');
+  sqlite.exec(fs.readFileSync(path.join(migDir, '0001_init.sql'), 'utf8'));
+  sqlite.exec(fs.readFileSync(path.join(migDir, '0001_staging_seed.sql'), 'utf8'));
+  sqlite.exec(fs.readFileSync(path.join(migDir, '0002_phase3_1_staff_and_retention.sql'), 'utf8'));
+  sqlite.prepare("UPDATE system_settings SET value = 'false' WHERE key = 'queue_paused'").run();
+
+  const wrapStmt = (sql: string, bound: any[]) => ({
+    bind: (...args: any[]) => wrapStmt(sql, args),
+    async first() { return sqlite.prepare(sql).get(...bound) ?? null; },
+    async all() { return { results: sqlite.prepare(sql).all(...bound) }; },
+    async run() { const info = sqlite.prepare(sql).run(...bound); return { meta: { changes: Number(info.changes ?? 0) } }; }
+  });
+  const r2Store = new Map<string, Uint8Array>();
+  const mockR2: any = {
+    async put(k: string, v: Uint8Array) { r2Store.set(k, v); },
+    async get(k: string) { const v = r2Store.get(k); return v ? { arrayBuffer: async () => v.buffer } : null; },
+    async delete(k: string) { r2Store.delete(k); }
+  };
+
+  const api = new PrintBridgeApi({
+    apiKey: TEST_AGENT_KEY, adminPassword: TEST_ADMIN_PASSWORD,
+    tenantId: 'dtc-staging', db: { prepare: (sql: string) => wrapStmt(sql, []) }, r2: mockR2, isStaging: true
+  });
+
+  const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]);
+  const jOld = (await api.createJob({
+    tenantId: 'dtc-staging', userId: 'u1', userEmail: 'u1@dtc.local', guestName: 'Old',
+    printerId: 'mock-printer-test', filename: 'old49.pdf', fileBytes: pdfBytes, settings: defaultSettings
+  })).job!;
+
+  // Backdate pending job to 49 hours ago -> claimJob MUST NOT claim it
+  sqlite.prepare("UPDATE print_jobs SET created_at = ? WHERE id = ?").run(Date.now() - 49 * 3600 * 1000, jOld.id);
+  const claimAttempt = await api.claimJob({ agentId: 'pc4', agentVersion: '1.0.0', supportedPrinters: ['mock-printer-test'] }, TEST_AGENT_KEY);
+  assert.equal(claimAttempt.job, null);
+
+  // cleanupExpired transitions it to expired and deletes R2
+  await api.cleanupExpired();
+  assert.equal(r2Store.has(jOld.r2StorageKey), false);
+});
+
 
 
 

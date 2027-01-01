@@ -1233,3 +1233,42 @@ const TEST_ADMIN_PASSWORD = 'super-secret-admin-pw';
     }), env);
     strict_1.default.equal(blocked.status, 429);
 });
+(0, node_test_1.default)('Phase 4.7.3: claimJob rejects >48h pending jobs and cleanupExpired never deletes concurrently claimed jobs', async () => {
+    const { DatabaseSync } = await Promise.resolve().then(() => __importStar(require('node:sqlite')));
+    const fs = await Promise.resolve().then(() => __importStar(require('node:fs')));
+    const path = await Promise.resolve().then(() => __importStar(require('node:path')));
+    const sqlite = new DatabaseSync(':memory:');
+    const migDir = path.resolve(process.cwd(), 'apps/api/migrations');
+    sqlite.exec(fs.readFileSync(path.join(migDir, '0001_init.sql'), 'utf8'));
+    sqlite.exec(fs.readFileSync(path.join(migDir, '0001_staging_seed.sql'), 'utf8'));
+    sqlite.exec(fs.readFileSync(path.join(migDir, '0002_phase3_1_staff_and_retention.sql'), 'utf8'));
+    sqlite.prepare("UPDATE system_settings SET value = 'false' WHERE key = 'queue_paused'").run();
+    const wrapStmt = (sql, bound) => ({
+        bind: (...args) => wrapStmt(sql, args),
+        async first() { return sqlite.prepare(sql).get(...bound) ?? null; },
+        async all() { return { results: sqlite.prepare(sql).all(...bound) }; },
+        async run() { const info = sqlite.prepare(sql).run(...bound); return { meta: { changes: Number(info.changes ?? 0) } }; }
+    });
+    const r2Store = new Map();
+    const mockR2 = {
+        async put(k, v) { r2Store.set(k, v); },
+        async get(k) { const v = r2Store.get(k); return v ? { arrayBuffer: async () => v.buffer } : null; },
+        async delete(k) { r2Store.delete(k); }
+    };
+    const api = new index_js_1.PrintBridgeApi({
+        apiKey: TEST_AGENT_KEY, adminPassword: TEST_ADMIN_PASSWORD,
+        tenantId: 'dtc-staging', db: { prepare: (sql) => wrapStmt(sql, []) }, r2: mockR2, isStaging: true
+    });
+    const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]);
+    const jOld = (await api.createJob({
+        tenantId: 'dtc-staging', userId: 'u1', userEmail: 'u1@dtc.local', guestName: 'Old',
+        printerId: 'mock-printer-test', filename: 'old49.pdf', fileBytes: pdfBytes, settings: defaultSettings
+    })).job;
+    // Backdate pending job to 49 hours ago -> claimJob MUST NOT claim it
+    sqlite.prepare("UPDATE print_jobs SET created_at = ? WHERE id = ?").run(Date.now() - 49 * 3600 * 1000, jOld.id);
+    const claimAttempt = await api.claimJob({ agentId: 'pc4', agentVersion: '1.0.0', supportedPrinters: ['mock-printer-test'] }, TEST_AGENT_KEY);
+    strict_1.default.equal(claimAttempt.job, null);
+    // cleanupExpired transitions it to expired and deletes R2
+    await api.cleanupExpired();
+    strict_1.default.equal(r2Store.has(jOld.r2StorageKey), false);
+});

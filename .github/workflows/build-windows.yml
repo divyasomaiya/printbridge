@@ -138,26 +138,14 @@ jobs:
           if (Get-Service PrintBridgeGateway -ErrorAction SilentlyContinue) { throw "Uninstaller left PrintBridgeGateway service registered" }
           Write-Host "Uninstall & service removal verified OK"
 
-      - name: Verify Non-Administrator User Denial (Genuine Windows Standard User)
+      - name: Verify Non-Administrator User Denial (Real SecureConfigStore ACLs)
         run: |
           $testDir = Join-Path ${env:ProgramData} "PrintBridgeAclCiTest"
-          New-Item -ItemType Directory -Force -Path $testDir | Out-Null
+          if (Test-Path $testDir) { Remove-Item $testDir -Recurse -Force }
+          & apps/windows-agent/dist/PrintBridgeAgent.exe --init-acl-test $testDir
+          if ($LASTEXITCODE -ne 0) { throw "SecureConfigStore --init-acl-test failed" }
           $keyFile = Join-Path $testDir "agent.key.dat"
           $cfgFile = Join-Path $testDir "config.json"
-          "synthetic-encrypted-key" | Set-Content $keyFile
-          '{"apiBaseUrl":"https://mock.local"}' | Set-Content $cfgFile
-
-          # Apply exact Admin + SYSTEM only ACL (matching SecureConfigStore.ApplyAdminOnlyAcl)
-          $acl = Get-Acl $testDir
-          $acl.SetAccessRuleProtection($true, $false)
-          $acl.Access | ForEach-Object { $acl.RemoveAccessRule($_) | Out-Null }
-          $adminSid = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")
-          $sysSid   = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-18")
-          $inherit  = [System.Security.AccessControl.InheritanceFlags]"ContainerInherit,ObjectInherit"
-          $prop     = [System.Security.AccessControl.PropagationFlags]::None
-          $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($adminSid, "FullControl", $inherit, $prop, "Allow")))
-          $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sysSid,   "FullControl", $inherit, $prop, "Allow")))
-          Set-Acl -Path $testDir -AclObject $acl
 
           $user = "pb_std_user"
           $passPlain = "StdUser!Ci#2027"

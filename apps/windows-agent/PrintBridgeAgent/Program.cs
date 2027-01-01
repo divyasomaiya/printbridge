@@ -48,6 +48,16 @@ public static class Program
             return RunOfflineSelfTest();
         }
 
+        if (args.Contains("--init-acl-test"))
+        {
+            int idx = Array.IndexOf(args, "--init-acl-test");
+            string targetDir = (idx >= 0 && idx + 1 < args.Length) ? args[idx + 1] : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "PrintBridgeAclCiTest");
+            var aclStore = new SecureConfigStore(targetDir, useLocalMachine: true);
+            aclStore.Save(new SavedAgentSettings("https://mock.local", "gw-ci", "MockPrinter", true, true, 5, false), "synthetic-ci-key-473");
+            Console.WriteLine($"[ACL_TEST_INIT] Real SecureConfigStore initialized at {targetDir}");
+            return 0;
+        }
+
         var store = new SecureConfigStore();
 
         if (runSetup || runSettings)

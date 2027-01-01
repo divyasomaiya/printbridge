@@ -887,13 +887,14 @@ export class PrintBridgeApi {
           ? req.supportedPrinters
           : ['hp-laserjet-m1136', 'mock-printer-test']);
       const printerPlaceholders = printersList.map(() => '?').join(',');
+      const minCreatedAt = now - PENDING_MAX_RETENTION_MS;
       const candidate = await this.db.prepare(`
         SELECT id FROM print_jobs
-        WHERE (status = 'pending' OR (status = 'claimed' AND lease_expires_at < ?))
+        WHERE ((status = 'pending' AND created_at >= ?) OR (status = 'claimed' AND lease_expires_at < ?))
         AND (scheduled_at IS NULL OR scheduled_at <= ?)
         AND printer_id IN (${printerPlaceholders})
         ORDER BY CASE WHEN priority = 'high' THEN 0 ELSE 1 END ASC, created_at ASC LIMIT 1
-      `).bind(now, now, ...printersList).first();
+      `).bind(minCreatedAt, now, now, ...printersList).first();
 
       if (!candidate) {
         return { job: null };
@@ -910,10 +911,10 @@ export class PrintBridgeApi {
             lease_expires_at = ?,
             updated_at = ?,
             status_message = ?
-        WHERE id = ? AND (status = 'pending' OR (status = 'claimed' AND lease_expires_at < ?))
+        WHERE id = ? AND ((status = 'pending' AND created_at >= ?) OR (status = 'claimed' AND lease_expires_at < ?))
       `).bind(
         req.agentId, leaseHash, leaseExpiresAt, now,
-        `Job claimed by agent ${req.agentId}`, candidate.id, now
+        `Job claimed by agent ${req.agentId}`, candidate.id, minCreatedAt, now
       ).run();
 
       const affected = updateRes?.meta?.changes ?? updateRes?.changes ?? 0;
@@ -929,13 +930,14 @@ export class PrintBridgeApi {
       };
     }
 
+    const minCreatedAt = now - PENDING_MAX_RETENTION_MS;
     const eligible = Array.from(this.jobs.values())
       .filter(job => {
         if (this.isStaging && job.printerId !== 'mock-printer-test') return false;
         if (!this.isStaging && req.supportedPrinters.length > 0 && !req.supportedPrinters.includes(job.printerId)) return false;
         const scheduled = job.scheduledAt ?? job.settings?.scheduledAt;
         if (scheduled && scheduled > now) return false;
-        const isPending = job.status === 'pending';
+        const isPending = job.status === 'pending' && job.createdAt >= minCreatedAt;
         const isExpiredLease = job.status === 'claimed' && !!job.leaseExpiresAt && job.leaseExpiresAt < now;
         // NEVER re-claim rendering/spooling jobs to prevent duplicate physical printing
         return isPending || isExpiredLease;
@@ -1232,6 +1234,18 @@ export class PrintBridgeApi {
       `).bind(pendingCutoff, historyCutoff, terminalDocCutoff).all();
 
       for (const row of expiredJobs.results ?? []) {
+        if (row.status === 'pending') {
+          // Atomically transition pending -> expired BEFORE touching R2 so a concurrent claim wins cleanly
+          const expUpd = await this.db.prepare(`
+            UPDATE print_jobs SET status = 'expired', completed_at = ?, updated_at = ?
+            WHERE id = ? AND status = 'pending' AND created_at < ?
+          `).bind(now, now, row.id, pendingCutoff).run();
+          const expChanged = expUpd?.meta?.changes ?? expUpd?.changes ?? 0;
+          if (expChanged === 0) {
+            continue; // Another worker claimed or cancelled this job concurrently; do NOT delete storage
+          }
+        }
+
         let storageCleared = Boolean(row.document_deleted_at) || !row.r2_storage_key;
         if (!row.document_deleted_at && this.r2 && row.r2_storage_key) {
           try {
@@ -1240,19 +1254,13 @@ export class PrintBridgeApi {
             storageCleared = true;
           } catch (e) {
             console.error('R2 expired job cleanup error:', e);
-            if (row.status === 'pending') {
-              // Mark pending job expired so it cannot be claimed, while keeping document_deleted_at NULL for retry
-              await this.db.prepare(`
-                UPDATE print_jobs SET status = 'expired', completed_at = ?, updated_at = ?
-                WHERE id = ? AND status = 'pending'
-              `).bind(now, now, row.id).run().catch(() => {});
-            }
+            // Job is already marked 'expired' (non-claimable) with document_deleted_at NULL for durable retry
           }
         }
         if (storageCleared) {
           const del = await this.db.prepare(`
             DELETE FROM print_jobs
-            WHERE id = ? AND status IN ('pending', 'completed', 'failed', 'cancelled', 'expired')
+            WHERE id = ? AND status IN ('completed', 'failed', 'cancelled', 'expired')
           `).bind(row.id).run();
           if ((del?.meta?.changes ?? del?.changes ?? 1) > 0) {
             cleanedJobsCount++;

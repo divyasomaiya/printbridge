@@ -207,6 +207,9 @@ public class AgentWorker
                     return false;
                 }
 
+                // Persist durable inflight-handoff marker BEFORE irreversible spooler/driver submission
+                RecordInflightHandoff(claimedJobId, leaseToken ?? "");
+
                 if (!_config.MockPrinter && format.Equals("pdf", StringComparison.OrdinalIgnoreCase))
                 {
                     var pdfium = new Rendering.PdfiumDocumentPrinter();
@@ -218,10 +221,12 @@ public class AgentWorker
                         {
                             RecordPendingReconciliation(claimedJobId, leaseToken ?? "", "completed", pdfRes.Message ?? "Accepted by PDFium/spooler.");
                         }
+                        ClearInflightHandoff();
                         return true;
                     }
                     Console.WriteLine($"[PDFIUM_REJECTED] {pdfRes.Message}");
                     await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "failed", $"Manual review required: {pdfRes.Message}");
+                    ClearInflightHandoff();
                     return false;
                 }
 
@@ -236,12 +241,14 @@ public class AgentWorker
                         {
                             RecordPendingReconciliation(claimedJobId, leaseToken ?? "", "completed", driverRes.Message ?? "Accepted by driver/spooler.");
                         }
+                        ClearInflightHandoff();
                         return true;
                     }
                     else
                     {
                         Console.WriteLine($"[DRIVER_REJECTED] {driverRes.Message}");
                         await UpdateStatusAsync(claimedJobId, leaseToken ?? "", "failed", $"Manual review required: {driverRes.Message}");
+                        ClearInflightHandoff();
                         return false;
                     }
                 }
@@ -322,13 +329,13 @@ public class AgentWorker
 
             bool success = root.TryGetProperty("success", out var sProp) && sProp.ValueKind == JsonValueKind.True;
             bool authorized = root.TryGetProperty("authorized", out var aProp) && aProp.ValueKind == JsonValueKind.True;
-            bool replayed = root.TryGetProperty("replayed", out var rProp) && rProp.ValueKind == JsonValueKind.True;
-            string? ackJobId = root.TryGetProperty("jobId", out var jProp) ? jProp.GetString() : null;
-            string? ackStatus = root.TryGetProperty("status", out var stProp) ? stProp.GetString() : null;
+            bool notReplayed = root.TryGetProperty("replayed", out var rProp) && rProp.ValueKind == JsonValueKind.False;
+            string? ackJobId = root.TryGetProperty("jobId", out var jProp) && jProp.ValueKind == JsonValueKind.String ? jProp.GetString() : null;
+            string? ackStatus = root.TryGetProperty("status", out var stProp) && stProp.ValueKind == JsonValueKind.String ? stProp.GetString() : null;
 
-            if (!success || !authorized || replayed || ackJobId != jobId || ackStatus != "spooling")
+            if (!success || !authorized || !notReplayed || ackJobId != jobId || ackStatus != "spooling")
             {
-                Console.WriteLine($"[ABORT_HANDOFF] Invalid or replayed spooling authorization payload for job {jobId} (success={success}, authorized={authorized}, replayed={replayed}).");
+                Console.WriteLine($"[ABORT_HANDOFF] Invalid or replayed spooling authorization payload for job {jobId} (success={success}, authorized={authorized}, notReplayed={notReplayed}).");
                 return false;
             }
 
@@ -339,6 +346,37 @@ public class AgentWorker
             Console.WriteLine($"[STATUS_ERROR] Failed to authorize 'spooling' for job {jobId}: {ex.Message}");
             return false;
         }
+    }
+
+    private void RecordInflightHandoff(string jobId, string leaseToken)
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(_reconciliationPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            var inflightPath = _reconciliationPath + ".inflight.json";
+            var rec = new PendingReconciliationRecord
+            {
+                JobId = jobId,
+                AgentId = _config.AgentId,
+                LeaseToken = leaseToken,
+                Outcome = "failed",
+                StatusMessage = "Inflight spooler handoff started.",
+                RecordedAtUtc = DateTime.UtcNow.ToString("o")
+            };
+            File.WriteAllText(inflightPath, JsonSerializer.Serialize(rec));
+        }
+        catch { }
+    }
+
+    private void ClearInflightHandoff()
+    {
+        try
+        {
+            var inflightPath = _reconciliationPath + ".inflight.json";
+            if (File.Exists(inflightPath)) File.Delete(inflightPath);
+        }
+        catch { }
     }
 
     private void RecordPendingReconciliation(string jobId, string leaseToken, string outcome, string statusMessage)
@@ -372,6 +410,29 @@ public class AgentWorker
 
     public async Task ReconcilePendingOutcomesAsync()
     {
+        // Promote any orphaned pre-submission inflight handoff from a prior crash into durable reconciliation
+        var inflightPath = _reconciliationPath + ".inflight.json";
+        if (File.Exists(inflightPath))
+        {
+            try
+            {
+                var inflight = JsonSerializer.Deserialize<PendingReconciliationRecord>(File.ReadAllText(inflightPath));
+                if (inflight != null && !string.IsNullOrEmpty(inflight.JobId))
+                {
+                    RecordPendingReconciliation(
+                        inflight.JobId,
+                        inflight.LeaseToken,
+                        "failed",
+                        "Process crashed during/after spooler handoff; manual review required (never automatically resubmitted).");
+                }
+                File.Delete(inflightPath);
+            }
+            catch
+            {
+                // Keep inflight file if unreadable
+            }
+        }
+
         var records = LoadPendingReconciliations();
         if (records.Count == 0) return;
 
@@ -391,17 +452,36 @@ public class AgentWorker
                 var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
                 var response = await _httpClient.PostAsync("/api/agent/reconcile", content);
                 int code = (int)response.StatusCode;
-                if (response.IsSuccessStatusCode || code == 404 || code == 409)
+                if (!response.IsSuccessStatusCode)
                 {
-                    Console.WriteLine($"[RECONCILE_OK] Resolved pending outcome for job {rec.JobId} (HTTP {code}).");
+                    // Never discard on HTTP 404, 409, or 5xx — preserve for durable administrator review
+                    rec.ConflictReason = $"HTTP {code} from /api/agent/reconcile";
+                    remaining.Add(rec);
+                    Console.WriteLine($"[RECONCILE_PRESERVED] Preserving unresolved record for job {rec.JobId} (HTTP {code}).");
+                    continue;
+                }
+
+                string rawBody = await response.Content.ReadAsStringAsync();
+                using var doc = JsonDocument.Parse(rawBody);
+                var root = doc.RootElement;
+                bool success = root.TryGetProperty("success", out var sProp) && sProp.ValueKind == JsonValueKind.True;
+                string? ackJobId = root.TryGetProperty("jobId", out var jProp) && jProp.ValueKind == JsonValueKind.String ? jProp.GetString() : null;
+                string? ackStatus = root.TryGetProperty("status", out var stProp) && stProp.ValueKind == JsonValueKind.String ? stProp.GetString() : null;
+
+                if (success && ackJobId == rec.JobId && ackStatus == rec.Outcome)
+                {
+                    Console.WriteLine($"[RECONCILE_OK] Confirmed reconciliation for job {rec.JobId} -> {ackStatus}.");
                 }
                 else
                 {
+                    rec.ConflictReason = $"Malformed or mismatched reconciliation payload (success={success}, jobId={ackJobId}, status={ackStatus})";
                     remaining.Add(rec);
+                    Console.WriteLine($"[RECONCILE_PRESERVED] {rec.ConflictReason}");
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                rec.ConflictReason = $"Reconciliation exception: {ex.Message}";
                 remaining.Add(rec);
             }
         }
@@ -473,4 +553,5 @@ public class PendingReconciliationRecord
     public string Outcome { get; set; } = "completed";
     public string StatusMessage { get; set; } = string.Empty;
     public string RecordedAtUtc { get; set; } = string.Empty;
+    public string? ConflictReason { get; set; }
 }
