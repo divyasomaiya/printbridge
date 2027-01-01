@@ -233,5 +233,10 @@
   <script src="/vendor/pdf-lib.min.js"></script>
   <script src="/print-composer.js"></script>
   <script type="module" src="/app.js"></script>
+  <script>
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+  </script>
 </body>
 </html>
