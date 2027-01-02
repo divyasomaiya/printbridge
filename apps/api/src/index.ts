@@ -1739,21 +1739,44 @@ export default {
         let guestName = typeof body.guestName === 'string' ? body.guestName.trim() : '';
         let isAuthenticated = false;
 
-        // Check if caller provided employee session / Access token
-        try {
-          const auth = await api.authenticateEmployee(request.headers);
-          userId = auth.userId;
-          userEmail = auth.userEmail;
-          tenantId = auth.tenantId;
+        const deviceToken = request.headers.get('X-Device-Token')?.trim();
+        if (deviceToken) {
+          if (!env.DB) {
+            return new Response(JSON.stringify({ error: 'Device authentication unavailable.' }), { status: 503, headers });
+          }
+          const tokenHash = await sha256Hex(deviceToken);
+          const devRow: any = await env.DB.prepare(
+            'SELECT id, tenant_id, employee_name, printer_id, is_revoked FROM enrolled_devices WHERE token_hash = ?'
+          ).bind(tokenHash).first();
+          if (!devRow || Number(devRow.is_revoked) === 1) {
+            return new Response(JSON.stringify({ error: 'Invalid or revoked device credential.' }), { status: 401, headers });
+          }
+          if (body.printerId && body.printerId !== devRow.printer_id) {
+            return new Response(JSON.stringify({ error: 'Device is not authorized for this printer.' }), { status: 403, headers });
+          }
+          tenantId = devRow.tenant_id;
+          userId = `device_${devRow.id}`;
+          userEmail = `device-${devRow.id}@connect.local`;
+          guestName = devRow.employee_name;
+          body.printerId = devRow.printer_id;
           isAuthenticated = true;
-          if (!guestName) guestName = auth.userId;
-        } catch {
-          // Public Guest Printing: name is required to identify print job
-          if (!guestName) {
-            return new Response(JSON.stringify({ error: 'Name is required to submit a print job.' }), {
-              status: 400,
-              headers
-            });
+        } else {
+          // Check if caller provided employee session / Access token
+          try {
+            const auth = await api.authenticateEmployee(request.headers);
+            userId = auth.userId;
+            userEmail = auth.userEmail;
+            tenantId = auth.tenantId;
+            isAuthenticated = true;
+            if (!guestName) guestName = auth.userId;
+          } catch {
+            // Public Guest Printing: name is required to identify print job
+            if (!guestName) {
+              return new Response(JSON.stringify({ error: 'Name is required to submit a print job.' }), {
+                status: 400,
+                headers
+              });
+            }
           }
         }
 
@@ -1792,6 +1815,30 @@ export default {
           }
         }
 
+        const idempotencyKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
+        let payloadSha256 = '';
+        if (idempotencyKey && env.DB) {
+          payloadSha256 = await sha256Hex(body.fileBase64);
+          const existingIdem: any = await env.DB.prepare(
+            'SELECT payload_sha256, job_id FROM job_idempotency_keys WHERE tenant_id = ? AND idempotency_key = ?'
+          ).bind(tenantId, idempotencyKey).first();
+          if (existingIdem) {
+            if (existingIdem.payload_sha256 !== payloadSha256) {
+              return new Response(JSON.stringify({ error: 'Idempotency key reused with different document payload.' }), {
+                status: 409,
+                headers
+              });
+            }
+            const existingJob: any = await env.DB.prepare('SELECT id, status, original_filename, printer_id, tenant_id FROM print_jobs WHERE id = ?')
+              .bind(existingIdem.job_id).first();
+            return new Response(JSON.stringify({
+              success: true,
+              idempotentReplay: true,
+              job: existingJob ? { id: existingJob.id, status: existingJob.status, filename: existingJob.original_filename, printerId: existingJob.printer_id, tenantId: existingJob.tenant_id } : { id: existingIdem.job_id }
+            }), { status: 200, headers });
+          }
+        }
+
         const res = await api.createJob({
           tenantId,
           userId,
@@ -1803,6 +1850,12 @@ export default {
           settings: body.settings
         });
 
+        if (res.success && res.job && idempotencyKey && env.DB) {
+          await env.DB.prepare(
+            'INSERT OR IGNORE INTO job_idempotency_keys (tenant_id, idempotency_key, payload_sha256, job_id, created_at) VALUES (?, ?, ?, ?, ?)'
+          ).bind(tenantId, idempotencyKey, payloadSha256, res.job.id, Math.floor(Date.now() / 1000)).run();
+        }
+
         const responsePayload = res.job
           ? { ...res, job: toPublicJobResponse(res.job) }
           : res;
@@ -1811,6 +1864,113 @@ export default {
           status: res.success ? 201 : 400,
           headers
         });
+      }
+
+      // PrintBridge Connect — Device Enrollment, Listing & Revocation (Milestone 3)
+      if (url.pathname === '/api/admin/devices/pairing-code' && request.method === 'POST') {
+        let authContext: AuthContext;
+        try {
+          authContext = await api.authenticateEmployee(request.headers);
+          if (!authContext.isAdmin) {
+            return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required.' }), { status: 403, headers });
+          }
+        } catch (authErr: any) {
+          return new Response(JSON.stringify({ error: authErr.message }), { status: 401, headers });
+        }
+        if (!env.DB) return new Response(JSON.stringify({ error: 'Database unavailable.' }), { status: 503, headers });
+        const body: any = await request.json().catch(() => ({}));
+        const printerId = typeof body.printerId === 'string' && body.printerId.trim() ? body.printerId.trim() : 'mock-printer-test';
+        const ttlSeconds = Math.min(Math.max(Number(body.ttlSeconds) || 900, 60), 86400);
+        const pairingCode = crypto.randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase();
+        const codeHash = await sha256Hex(pairingCode);
+        const expiresAt = Math.floor(Date.now() / 1000) + ttlSeconds;
+        await env.DB.prepare(
+          'INSERT INTO device_pairing_codes (code_hash, tenant_id, printer_id, expires_at, used_at) VALUES (?, ?, ?, ?, NULL)'
+        ).bind(codeHash, authContext.tenantId, printerId, expiresAt).run();
+        return new Response(JSON.stringify({
+          success: true,
+          pairingCode,
+          tenantId: authContext.tenantId,
+          printerId,
+          expiresAt
+        }), { status: 201, headers });
+      }
+
+      if (url.pathname === '/api/devices/enroll' && request.method === 'POST') {
+        if (!env.DB) return new Response(JSON.stringify({ error: 'Database unavailable.' }), { status: 503, headers });
+        const body: any = await request.json().catch(() => ({}));
+        const pairingCode = typeof body.pairingCode === 'string' ? body.pairingCode.trim().toUpperCase() : '';
+        const employeeName = typeof body.employeeName === 'string' ? body.employeeName.trim() : '';
+        if (!pairingCode || !employeeName) {
+          return new Response(JSON.stringify({ error: 'pairingCode and employeeName are required.' }), { status: 400, headers });
+        }
+        const now = Math.floor(Date.now() / 1000);
+        const codeHash = await sha256Hex(pairingCode);
+        const row: any = await env.DB.prepare(
+          'SELECT code_hash, tenant_id, printer_id, expires_at, used_at FROM device_pairing_codes WHERE code_hash = ?'
+        ).bind(codeHash).first();
+        if (!row) return new Response(JSON.stringify({ error: 'Invalid pairing code.' }), { status: 401, headers });
+        if (row.used_at !== null) return new Response(JSON.stringify({ error: 'Pairing code already used.' }), { status: 409, headers });
+        if (Number(row.expires_at) <= now) return new Response(JSON.stringify({ error: 'Pairing code expired.' }), { status: 401, headers });
+
+        const markRes = await env.DB.prepare(
+          'UPDATE device_pairing_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL'
+        ).bind(now, codeHash).run();
+        if ((markRes.meta?.changes ?? 0) === 0) {
+          return new Response(JSON.stringify({ error: 'Pairing code already used.' }), { status: 409, headers });
+        }
+
+        const deviceId = `dev_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+        const deviceToken = `pbd_${crypto.randomUUID().replace(/-/g, '')}${crypto.randomUUID().replace(/-/g, '')}`;
+        const tokenHash = await sha256Hex(deviceToken);
+        await env.DB.prepare(
+          'INSERT INTO enrolled_devices (id, tenant_id, employee_name, printer_id, token_hash, is_revoked, created_at, revoked_at) VALUES (?, ?, ?, ?, ?, 0, ?, NULL)'
+        ).bind(deviceId, row.tenant_id, employeeName, row.printer_id, tokenHash, now).run();
+
+        return new Response(JSON.stringify({
+          success: true,
+          deviceId,
+          deviceToken,
+          employeeName,
+          tenantId: row.tenant_id,
+          printerId: row.printer_id
+        }), { status: 201, headers });
+      }
+
+      if (url.pathname === '/api/admin/devices' && request.method === 'GET') {
+        let authContext: AuthContext;
+        try {
+          authContext = await api.authenticateEmployee(request.headers);
+          if (!authContext.isAdmin) {
+            return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required.' }), { status: 403, headers });
+          }
+        } catch (authErr: any) {
+          return new Response(JSON.stringify({ error: authErr.message }), { status: 401, headers });
+        }
+        if (!env.DB) return new Response(JSON.stringify({ error: 'Database unavailable.' }), { status: 503, headers });
+        const listRes = await env.DB.prepare(
+          'SELECT id, tenant_id, employee_name, printer_id, is_revoked, created_at, revoked_at FROM enrolled_devices WHERE tenant_id = ? ORDER BY created_at DESC'
+        ).bind(authContext.tenantId).all();
+        return new Response(JSON.stringify({ devices: listRes.results || [] }), { headers });
+      }
+
+      if (url.pathname.startsWith('/api/admin/devices/') && url.pathname.endsWith('/revoke') && request.method === 'POST') {
+        let authContext: AuthContext;
+        try {
+          authContext = await api.authenticateEmployee(request.headers);
+          if (!authContext.isAdmin) {
+            return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required.' }), { status: 403, headers });
+          }
+        } catch (authErr: any) {
+          return new Response(JSON.stringify({ error: authErr.message }), { status: 401, headers });
+        }
+        if (!env.DB) return new Response(JSON.stringify({ error: 'Database unavailable.' }), { status: 503, headers });
+        const deviceId = url.pathname.replace('/api/admin/devices/', '').replace('/revoke', '');
+        const now = Math.floor(Date.now() / 1000);
+        await env.DB.prepare(
+          'UPDATE enrolled_devices SET is_revoked = 1, revoked_at = ? WHERE id = ? AND tenant_id = ?'
+        ).bind(now, deviceId, authContext.tenantId).run();
+        return new Response(JSON.stringify({ success: true, deviceId, revokedAt: now }), { headers });
       }
 
       // Administrative Queue Management endpoints (Protected strictly with Admin Role check)
