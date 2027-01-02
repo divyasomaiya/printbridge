@@ -61,7 +61,7 @@ async function main() {
   // 2. Admin login
   const login = await jsonReq('/api/admin/login', {
     method: 'POST',
-    body: { username: 'admin', password: ADMIN_PASSWORD },
+    body: { username: 'admin123', password: ADMIN_PASSWORD },
   });
   assert(login.status === 200 && login.json?.token, `Admin login failed: ${login.status} ${login.text}`);
   const adminHeaders = { Authorization: `Bearer ${login.json.token}` };
