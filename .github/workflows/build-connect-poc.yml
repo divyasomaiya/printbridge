@@ -181,7 +181,8 @@ jobs:
           $instExe = "installer-bin/PrintBridgeConnectSetup-test.exe"
 
           "=== 1. Silent Install ===" | Set-Content $log
-          $pInst = Start-Process -FilePath $instExe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/LOG=$installLog" -Wait -PassThru
+          $pInst = Start-Process -FilePath $instExe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/LOG=$installLog" -PassThru
+          if (-not $pInst.WaitForExit(60000)) { throw "Installer timed out after 60s!" }
           "INSTALL_EXIT: $($pInst.ExitCode)" | Add-Content $log
           if ($pInst.ExitCode -ne 0) { throw "Installer failed with exit code $($pInst.ExitCode)" }
 
