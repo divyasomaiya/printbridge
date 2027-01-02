@@ -283,3 +283,73 @@ jobs:
         with:
           name: PrintBridgeConnect-installer-acceptance
           path: installer-acceptance-diagnostics.txt
+
+  real-worker-integration:
+    name: Mandatory Real Worker Integration (wrangler dev + D1/R2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Apply isolated local D1 migrations & run RealWorker integration
+        run: |
+          set -euo pipefail
+          LOG="/tmp/real-worker-integration.log"
+          PERSIST="/tmp/pb-ci-wrangler"
+          rm -rf "$PERSIST" && mkdir -p "$PERSIST"
+
+          (
+            cd apps/api
+            npx wrangler d1 execute DB --local --config wrangler.staging.toml --persist-to "$PERSIST" --file migrations/0001_init.sql
+            npx wrangler d1 execute DB --local --config wrangler.staging.toml --persist-to "$PERSIST" --file migrations/0001_staging_seed.sql
+            npx wrangler d1 execute DB --local --config wrangler.staging.toml --persist-to "$PERSIST" --file migrations/0002_phase3_1_staff_and_retention.sql
+            npx wrangler d1 execute DB --local --config wrangler.staging.toml --persist-to "$PERSIST" --file migrations/0003_device_enrollment_and_idempotency.sql
+            npx wrangler d1 execute DB --local --config wrangler.staging.toml --persist-to "$PERSIST" --command "UPDATE system_settings SET value = 'false' WHERE key = 'queue_paused';"
+            npx wrangler dev --local --config wrangler.staging.toml --persist-to "$PERSIST" --port 8787 \
+              --var ADMIN_PASSWORD:ci-local-admin-pw \
+              --var GATEWAY_API_KEY:ci-local-gw-key \
+              --var EMPLOYEE_AUTH_SECRET:ci-local-emp-secret \
+              > /tmp/wrangler-dev.log 2>&1 &
+            echo $! > /tmp/wrangler.pid
+          )
+
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8787/api/printers > /dev/null; then
+              echo "WRANGLER_READY after ${i}s" | tee -a "$LOG"
+              break
+            fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8787/api/printers | tee -a "$LOG"
+
+          PRINTBRIDGE_REQUIRE_REAL_WORKER=1 PRINTBRIDGE_TEST_WORKER_URL=http://127.0.0.1:8787 \
+            dotnet test apps/printbridge-connect/PrintBridgeConnect.Tests/PrintBridgeConnect.Tests.csproj \
+            --filter RealWorker_SubmitAndVerifyJob_WhenUrlConfigured --verbosity normal | tee -a "$LOG"
+
+          (
+            cd apps/api
+            npx wrangler d1 execute DB --local --config wrangler.staging.toml --persist-to "$PERSIST" \
+              --command "SELECT id, tenant_id, user_id, printer_id, original_filename, status, file_size_bytes FROM print_jobs;"
+          ) | tee -a "$LOG"
+
+          ls -la "$PERSIST/v3/r2/print-bridge-documents-staging/blobs/" | tee -a "$LOG"
+
+          kill "$(cat /tmp/wrangler.pid)" 2>/dev/null || true
+
+      - name: Upload Real Worker Integration Log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrintBridgeConnect-real-worker-log
+          path: |
+            /tmp/real-worker-integration.log
+            /tmp/wrangler-dev.log

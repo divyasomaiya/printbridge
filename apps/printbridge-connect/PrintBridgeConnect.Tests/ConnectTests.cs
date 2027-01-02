@@ -271,13 +271,50 @@ public class ConnectTests
         ctx.Response.Close();
     }
 
+    private static byte[] BuildPrintableTwoPagePdf()
+    {
+        // Valid 2-page A4 PDF with Helvetica font, text, and rectangle border
+        string[] objects =
+        {
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n",
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\nendobj\n",
+            "4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>\nendobj\n",
+            "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+            "6 0 obj\n<< /Length 120 >>\nstream\n0.5 w 36 36 523 770 re S BT /F1 18 Tf 72 740 Td (PrintBridge Connect - Page 1 of 2 - Invoice #INV-2027-001) Tj ET\nendstream\nendobj\n",
+            "7 0 obj\n<< /Length 116 >>\nstream\n0.5 w 36 36 523 770 re S BT /F1 18 Tf 72 740 Td (PrintBridge Connect - Page 2 of 2 - Total: INR 2500.00) Tj ET\nendstream\nendobj\n"
+        };
+
+        var sb = new StringBuilder();
+        sb.Append("%PDF-1.4\n");
+        var offsets = new int[objects.Length + 1];
+        for (int i = 0; i < objects.Length; i++)
+        {
+            offsets[i + 1] = sb.Length;
+            sb.Append(objects[i]);
+        }
+        int xrefOffset = sb.Length;
+        sb.Append($"xref\n0 {objects.Length + 1}\n0000000000 65535 f \n");
+        for (int i = 1; i <= objects.Length; i++)
+        {
+            sb.Append($"{offsets[i]:D10} 00000 n \n");
+        }
+        sb.Append($"trailer\n<< /Size {objects.Length + 1} /Root 1 0 R >>\nstartxref\n{xrefOffset}\n%%EOF\n");
+        return Encoding.ASCII.GetBytes(sb.ToString());
+    }
+
     [Fact]
     public async Task RealWorker_SubmitAndVerifyJob_WhenUrlConfigured()
     {
         string? workerUrl = Environment.GetEnvironmentVariable("PRINTBRIDGE_TEST_WORKER_URL");
+        string? require = Environment.GetEnvironmentVariable("PRINTBRIDGE_REQUIRE_REAL_WORKER");
         if (string.IsNullOrWhiteSpace(workerUrl))
         {
-            return; // Skipped when no local Wrangler Worker is running
+            if (require == "1")
+            {
+                Assert.Fail("PRINTBRIDGE_REQUIRE_REAL_WORKER=1 but PRINTBRIDGE_TEST_WORKER_URL is not set.");
+            }
+            return; // Skipped only in offline unit-test runs
         }
 
         var http = new HttpClient();
@@ -289,11 +326,12 @@ public class ConnectTests
             pendingQueue: null,
             printerId: "mock-printer-test");
 
-        byte[] pdf = Encoding.ASCII.GetBytes("%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
-        string jobId = await submitter.SubmitJobAsync("RealWorkerProof", 2, pdf);
+        byte[] pdf = BuildPrintableTwoPagePdf();
+        string sha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(pdf)).ToLowerInvariant();
+        string jobId = await submitter.SubmitJobAsync("RealWorkerProof2Page", 2, pdf);
 
         Assert.False(string.IsNullOrWhiteSpace(jobId));
         Assert.DoesNotContain("pending_offline:", jobId);
-        Console.WriteLine($"[REAL_WORKER_OK] Confirmed server job.id={jobId}");
+        Console.WriteLine($"[REAL_WORKER_OK] job.id={jobId} bytes={pdf.Length} sha256={sha256}");
     }
 }
