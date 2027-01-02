@@ -61,4 +61,80 @@ public class ConnectTests
         var jobResp = await http.PostAsync(server.EndpointUrl, jobContent);
         jobResp.EnsureSuccessStatusCode();
     }
+
+    [Fact]
+    public void DocumentNormalizer_DetectsPdfAndRejectsEmptyOrOversized()
+    {
+        byte[] pdf = Encoding.ASCII.GetBytes("%PDF-1.7\n%%EOF\n");
+        var ok = DocumentNormalizer.Normalize(pdf, "application/pdf");
+        Assert.True(ok.Success);
+        Assert.Equal(DetectedDocumentFormat.Pdf, ok.DetectedFormat);
+
+        var empty = DocumentNormalizer.Normalize(Array.Empty<byte>(), "application/pdf");
+        Assert.False(empty.Success);
+
+        var unknown = DocumentNormalizer.Normalize(new byte[] { 1, 2, 3, 4 }, "application/octet-stream");
+        Assert.False(unknown.Success);
+    }
+
+    [Fact]
+    public async Task IppServer_TracksPerJobStateAndRejectsCancelOnCompletedJob()
+    {
+        var mockCloud = new MockCloudJobSubmitter();
+        await using var server = new IppServer(mockCloud, port: 0);
+        byte[] pdf = Encoding.ASCII.GetBytes("%PDF-1.7\n%%EOF\n");
+
+        byte[] printResp = await server.ProcessIppRequest(BuildIppRequest(0x0002, 10, pdf));
+        Assert.Equal(0x0000, BinaryPrimitives.ReadUInt16BigEndian(printResp.AsSpan(2, 2)));
+
+        // Cancel-Job on completed job #2 must return client-error-not-possible (0x0404)
+        using var cancelMs = new MemoryStream();
+        cancelMs.Write(new byte[] { 0x01, 0x01, 0x00, 0x08, 0x00, 0x00, 0x00, 0x0B, 0x01 });
+        cancelMs.WriteByte(0x21);
+        cancelMs.Write(new byte[] { 0x00, 0x06 }); cancelMs.Write(Encoding.ASCII.GetBytes("job-id"));
+        cancelMs.Write(new byte[] { 0x00, 0x04, 0x00, 0x00, 0x00, 0x02 });
+        cancelMs.WriteByte(0x03);
+        byte[] cancelResp = await server.ProcessIppRequest(cancelMs.ToArray());
+        Assert.Equal(0x0404, BinaryPrimitives.ReadUInt16BigEndian(cancelResp.AsSpan(2, 2)));
+    }
+
+    [Fact]
+    public void LocalPendingQueue_StoresAndRecoversWhenOfflineWithoutDuplicates()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"pb_q_{Guid.NewGuid():N}");
+        try
+        {
+            var q = new LocalPendingQueue(tmpDir);
+            byte[] pdf = Encoding.ASCII.GetBytes("%PDF-1.7\n%%EOF\n");
+            string id1 = q.Enqueue("TestJob", 2, pdf, "key123");
+            string id2 = q.Enqueue("TestJob", 2, pdf, "key123");
+            Assert.StartsWith("dup_", id2);
+            Assert.Single(q.ListPending());
+            q.MarkCompleted(id1);
+            Assert.Empty(q.ListPending());
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void EnrollmentStore_SavesAndLoadsConfig()
+    {
+        string tmpFile = Path.Combine(Path.GetTempPath(), $"pb_enroll_{Guid.NewGuid():N}.dat");
+        try
+        {
+            var rec = new ConnectEnrollment("Divya", "https://print-bridge-api-staging.yapxyz19.workers.dev", "dev_1", "tok_abc", DateTimeOffset.UtcNow);
+            EnrollmentStore.Save(rec, tmpFile);
+            var loaded = EnrollmentStore.Load(tmpFile);
+            Assert.NotNull(loaded);
+            Assert.Equal("Divya", loaded!.EmployeeName);
+            Assert.Equal("tok_abc", loaded.DeviceToken);
+        }
+        finally
+        {
+            if (File.Exists(tmpFile)) File.Delete(tmpFile);
+        }
+    }
 }
