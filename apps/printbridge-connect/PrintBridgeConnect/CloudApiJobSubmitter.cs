@@ -11,6 +11,7 @@ public sealed class CloudApiJobSubmitter : ICloudJobSubmitter
     private readonly string _serverUrl;
     private readonly string _deviceToken;
     private readonly string _employeeName;
+    private readonly string _printerId;
     private readonly LocalPendingQueue? _pendingQueue;
 
     public CloudApiJobSubmitter(
@@ -18,13 +19,15 @@ public sealed class CloudApiJobSubmitter : ICloudJobSubmitter
         string serverUrl,
         string deviceToken,
         string employeeName,
-        LocalPendingQueue? pendingQueue = null)
+        LocalPendingQueue? pendingQueue = null,
+        string printerId = "mock-printer-test")
     {
         _http = http;
         _serverUrl = serverUrl.TrimEnd('/');
         _deviceToken = deviceToken;
         _employeeName = employeeName;
         _pendingQueue = pendingQueue;
+        _printerId = printerId;
     }
 
     public async Task<string> SubmitJobAsync(string jobName, int copies, byte[] documentBytes, CancellationToken ct = default)
@@ -77,10 +80,18 @@ public sealed class CloudApiJobSubmitter : ICloudJobSubmitter
         var payload = new
         {
             fileBase64 = Convert.ToBase64String(pdfBytes),
-            fileName = $"{jobName}.pdf",
-            mimeType = "application/pdf",
+            filename = $"{jobName}.pdf",
+            printerId = _printerId,
             guestName = _employeeName,
-            copies = Math.Max(1, copies),
+            settings = new
+            {
+                copies = Math.Max(1, copies),
+                pageRange = "all",
+                duplex = "simplex",
+                orientation = "portrait",
+                paperSize = "A4",
+                colorMode = "grayscale"
+            },
             idempotencyKey
         };
         string json = JsonSerializer.Serialize(payload);
@@ -103,11 +114,19 @@ public sealed class CloudApiJobSubmitter : ICloudJobSubmitter
         }
 
         using var doc = JsonDocument.Parse(body);
-        if (doc.RootElement.TryGetProperty("jobId", out var jid))
+        if (doc.RootElement.TryGetProperty("job", out var jobObj) &&
+            jobObj.ValueKind == JsonValueKind.Object &&
+            jobObj.TryGetProperty("id", out var nestedId) &&
+            !string.IsNullOrWhiteSpace(nestedId.GetString()))
         {
-            return jid.GetString() ?? idempotencyKey;
+            return nestedId.GetString()!;
         }
-        return idempotencyKey;
+        if (doc.RootElement.TryGetProperty("jobId", out var jid) &&
+            !string.IsNullOrWhiteSpace(jid.GetString()))
+        {
+            return jid.GetString()!;
+        }
+        throw new InvalidDataException($"Cloud API did not return a confirmed server-generated job.id: {body}");
     }
 }
 
