@@ -273,7 +273,11 @@ public class ConnectTests
 
     private static byte[] BuildPrintableTwoPagePdf()
     {
-        // Valid 2-page A4 PDF with Helvetica font, text, and rectangle border
+        const string page1Stream = "0.5 w 36 36 523 770 re S BT /F1 18 Tf 72 740 Td (PrintBridge Connect - Page 1 of 2 - Invoice #INV-2027-001) Tj ET\n";
+        const string page2Stream = "0.5 w 36 36 523 770 re S BT /F1 18 Tf 72 740 Td (PrintBridge Connect - Page 2 of 2 - Total: INR 2500.00) Tj ET\n";
+        int len1 = Encoding.ASCII.GetByteCount(page1Stream);
+        int len2 = Encoding.ASCII.GetByteCount(page2Stream);
+
         string[] objects =
         {
             "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
@@ -281,8 +285,8 @@ public class ConnectTests
             "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\nendobj\n",
             "4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>\nendobj\n",
             "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
-            "6 0 obj\n<< /Length 120 >>\nstream\n0.5 w 36 36 523 770 re S BT /F1 18 Tf 72 740 Td (PrintBridge Connect - Page 1 of 2 - Invoice #INV-2027-001) Tj ET\nendstream\nendobj\n",
-            "7 0 obj\n<< /Length 116 >>\nstream\n0.5 w 36 36 523 770 re S BT /F1 18 Tf 72 740 Td (PrintBridge Connect - Page 2 of 2 - Total: INR 2500.00) Tj ET\nendstream\nendobj\n"
+            $"6 0 obj\n<< /Length {len1} >>\nstream\n{page1Stream}endstream\nendobj\n",
+            $"7 0 obj\n<< /Length {len2} >>\nstream\n{page2Stream}endstream\nendobj\n"
         };
 
         var sb = new StringBuilder();

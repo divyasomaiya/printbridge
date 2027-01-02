@@ -339,11 +339,35 @@ jobs:
 
           (
             cd apps/api
-            npx wrangler d1 execute DB --local --config wrangler.staging.toml --persist-to "$PERSIST" \
-              --command "SELECT id, tenant_id, user_id, printer_id, original_filename, status, file_size_bytes FROM print_jobs;"
-          ) | tee -a "$LOG"
+            npx wrangler d1 execute DB --local --config wrangler.staging.toml --persist-to "$PERSIST" --json \
+              --command "SELECT id, tenant_id, user_id, printer_id, original_filename, status, settings_json, file_size_bytes FROM print_jobs;" > /tmp/d1-jobs.json
+          )
+          cat /tmp/d1-jobs.json | tee -a "$LOG"
 
-          ls -la "$PERSIST/v3/r2/print-bridge-documents-staging/blobs/" | tee -a "$LOG"
+          EXPECTED_BYTES=$(grep -oE 'bytes=[0-9]+' "$LOG" | tail -n1 | cut -d= -f2)
+          EXPECTED_JOB_ID=$(grep -oE 'job\.id=job_[0-9a-f]+' "$LOG" | tail -n1 | cut -d= -f2)
+          node -e "
+            const fs = require('fs');
+            const data = JSON.parse(fs.readFileSync('/tmp/d1-jobs.json', 'utf8'));
+            const rows = data[0].results;
+            if (rows.length !== 1) throw new Error('Expected 1 D1 row, got ' + rows.length);
+            const r = rows[0];
+            if (r.id !== '$EXPECTED_JOB_ID') throw new Error('jobId mismatch: ' + r.id + ' != $EXPECTED_JOB_ID');
+            if (r.tenant_id !== 'dtc-staging') throw new Error('tenant mismatch: ' + r.tenant_id);
+            if (r.user_id !== 'guest_user') throw new Error('user_id mismatch: ' + r.user_id);
+            if (r.printer_id !== 'mock-printer-test') throw new Error('printer mismatch: ' + r.printer_id);
+            if (r.original_filename !== 'RealWorkerProof2Page.pdf') throw new Error('filename mismatch: ' + r.original_filename);
+            if (r.status !== 'pending') throw new Error('status mismatch: ' + r.status);
+            if (String(r.file_size_bytes) !== '$EXPECTED_BYTES') throw new Error('file_size_bytes mismatch: ' + r.file_size_bytes + ' != $EXPECTED_BYTES');
+            const s = JSON.parse(r.settings_json);
+            if (s.copies !== 2 || s.paperSize !== 'a4') throw new Error('settings mismatch: ' + r.settings_json);
+            const blobDir = '$PERSIST/v3/r2/print-bridge-documents-staging/blobs';
+            const blobs = fs.readdirSync(blobDir);
+            if (blobs.length !== 1) throw new Error('Expected 1 R2 blob, got ' + blobs.length);
+            const stat = fs.statSync(blobDir + '/' + blobs[0]);
+            if (String(stat.size) !== '$EXPECTED_BYTES') throw new Error('R2 blob size mismatch: ' + stat.size + ' != $EXPECTED_BYTES');
+            console.log('ALL_D1_R2_ASSERTIONS_OK job=' + r.id + ' bytes=' + stat.size);
+          " | tee -a "$LOG"
 
           kill "$(cat /tmp/wrangler.pid)" 2>/dev/null || true
 
