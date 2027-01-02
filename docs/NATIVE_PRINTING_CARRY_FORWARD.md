@@ -1,30 +1,34 @@
 # PrintBridge Connect — NP-2.5 Carry-Forward & Status
 
 **Branch:** `feat/native-printing-poc`  
-**Latest Verified Code Commit:** `83011c4`  
-**Latest Verified CI Run:** [53300432874](https://github.com/divyasomaiya/printbridge/actions/runs/53300432874) (**4/4 jobs passed**)
+**Latest Verified Code Commit:** `c2df9df`  
+**Latest Verified CI Run:** [53306476989](https://github.com/divyasomaiya/printbridge/actions/runs/53306476989) (**4/4 jobs passed**)
 
-## Verified & Completed
+## Deliverable Status Summary
 
-1. **API Contract Alignment (`32e4a5d`, `5c50352`)**:
-   - `CloudApiJobSubmitter.cs` sends `application/json` with `fileBase64`, `filename`, `printerId`, `guestName`, `settings: { copies, pageRange, duplex, orientation, paperSize: "a4", colorMode }`, `idempotencyKey`.
-   - Strictly requires confirmed server-generated `job.id`.
-2. **Milestone 1 — Document Integrity & Strict CI Assertions (`9a9798d`)**:
-   - `BuildPrintableTwoPagePdf()` computes PDF stream `/Length` values programmatically from encoded ASCII bytes.
-   - `real-worker-integration` asserts D1 row count (`1`), matching `id`, `tenant_id`, `user_id`, `printer_id`, `original_filename`, `status`, `file_size_bytes`, `settings_json`, and exact R2 blob byte size.
-3. **Milestone 2 — API Gateway Round Trip & SHA-256 Match (`cc1f148`, `53297214963`)**:
-   - End-to-end in `real-worker-integration` CI against actual `apps/api/src/index.ts` via `wrangler dev --local` with isolated D1/R2 and all 4 migrations.
-   - Verified `POST /api/agent/heartbeat`, `POST /api/agent/claim`, `GET /api/agent/jobs/{jobId}/download`, exact `SHA-256` match, `spooling` → `completed`, and final D1 assertion.
-4. **Milestones 3 & 4 — Hardened Device Auth & Atomic Idempotency (`a47b574`, `83011c4`, `53300432874`)**:
-   - Atomic `INSERT OR IGNORE` reservation (`job_id = 'reserved'`) before `api.createJob(...)`, with cleanup on failure so retries are never permanently blocked.
-   - Full request fingerprint (`userId | printerId | normalized settings | fileBase64`).
-   - Atomic `AND expires_at > ?` check inside pairing-code redemption (`POST /api/devices/enroll`).
-   - `X-Device-Token` auth in `POST /api/jobs` (no silent fallback to guest mode; `401` invalid/revoked, `403` wrong printer).
-   - Preserves existing name-first browser guest printing when `X-Device-Token` is absent.
+| Deliverable | Status | Evidence |
+|---|---|---|
+| **A — Mandatory Device Auth & Atomic Idempotency Tests** | **COMPLETE** | `scripts/test-device-and-idempotency.mjs` (16/16 passed in `real-worker-integration` CI run `53306476989` against actual `wrangler dev --local` + isolated D1/R2) |
+| **B — Actual Gateway Execution (`AgentWorker.cs` + `PdfiumDocumentPrinter.cs`)** | **PARTIAL** | Full API round trip (`heartbeat` → `claim` → `download` → exact `SHA-256` match → `spooling` → `completed`) verified in CI; executing the compiled `AgentWorker.cs` + `PdfiumDocumentPrinter.cs` binaries with PNG comparison artifacts remains pending |
+| **C — Running-Process Automatic Offline Recovery** | **PARTIAL** | Background `FlushPendingAsync` loop with bounded backoff is in `Program.cs` and unit-tested via `LocalPendingQueue` / `CloudEmulator_EndToEnd`; running-executable restart E2E test without direct `FlushPendingAsync` invocation remains pending |
+| **D — WinForms Setup Wizard & System Tray App** | **NOT STARTED** | `EnrollmentStore` (DPAPI) and `LocalPendingQueue` are implemented; `WinExe` GUI setup wizard + system tray app remains pending |
 
-## Remaining Work
+## What Deliverable A Verified (`c2df9df`, run `53306476989`)
 
-- Dedicated CI tests exercising pairing code generation, enrollment, expiry, reuse, revocation, concurrent idempotency, and wrong-printer rejection against `wrangler dev --local`.
-- **Milestone 2B**: Execute actual `AgentWorker.cs` + `PdfiumDocumentPrinter.cs` (rather than `curl`) in CI with PNG comparison artifacts.
-- **Milestone 5**: Running-process automatic offline recovery test (without manually invoking `FlushPendingAsync`).
-- **Milestone 6**: WinForms graphical setup wizard and system tray application (`WinExe`, no console window) + physical Windows 10 22H2 desktop verification.
+All 16 checks passed against the real `apps/api/src/index.ts` Worker via `wrangler dev --local`:
+1. Unauthorized pairing code creation rejected (`401`)
+2. Admin login succeeded (`admin123`)
+3. Admin created single-use pairing code (`201`)
+4. Valid device enrollment returned submission-only `deviceToken` (`201`)
+5. Reused pairing code rejected (`409`)
+6. Device listing excludes sensitive `token_hash` / `deviceToken`
+7. Device token rejected on admin endpoint (`401`/`403`)
+8. Wrong printer rejected for enrolled device (`403`)
+9. Valid device submission created job (`201`)
+10. Identical sequential retry returned original receipt (`200 idempotentReplay: true`)
+11. Same `idempotencyKey` with different copies rejected (`409`)
+12. Same `idempotencyKey` with different PDF rejected (`409`)
+13. Simultaneous identical submissions created exactly 1 job
+14. Revoked device rejected (`401`, no silent guest fallback)
+15. Invalid device token rejected (`401`, no silent guest fallback)
+16. Name-first browser guest printing preserved (`201`)
