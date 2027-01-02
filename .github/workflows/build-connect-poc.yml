@@ -297,8 +297,10 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Install dependencies & build shared workspace
+        run: |
+          npm ci
+          npm run build -w @print-bridge/shared
 
       - name: Apply isolated local D1 migrations & run RealWorker integration
         run: |
