@@ -1816,44 +1816,87 @@ export default {
         }
 
         const idempotencyKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
-        let payloadSha256 = '';
+        let requestFingerprint = '';
+        let reservedIdempotency = false;
         if (idempotencyKey && env.DB) {
-          payloadSha256 = await sha256Hex(body.fileBase64);
-          const existingIdem: any = await env.DB.prepare(
-            'SELECT payload_sha256, job_id FROM job_idempotency_keys WHERE tenant_id = ? AND idempotency_key = ?'
-          ).bind(tenantId, idempotencyKey).first();
-          if (existingIdem) {
-            if (existingIdem.payload_sha256 !== payloadSha256) {
-              return new Response(JSON.stringify({ error: 'Idempotency key reused with different document payload.' }), {
+          const normSettings = body.settings ? JSON.stringify({
+            copies: Number(body.settings.copies) || 1,
+            pageRange: String(body.settings.pageRange || 'all'),
+            duplex: String(body.settings.duplex || 'simplex'),
+            orientation: String(body.settings.orientation || 'portrait'),
+            paperSize: String(body.settings.paperSize || 'a4'),
+            colorMode: String(body.settings.colorMode || 'grayscale')
+          }) : '{}';
+          requestFingerprint = await sha256Hex(`${userId}|${body.printerId || ''}|${normSettings}|${body.fileBase64}`);
+          const nowSec = Math.floor(Date.now() / 1000);
+          const reserveRes = await env.DB.prepare(
+            "INSERT OR IGNORE INTO job_idempotency_keys (tenant_id, idempotency_key, payload_sha256, job_id, created_at) VALUES (?, ?, ?, 'reserved', ?)"
+          ).bind(tenantId, idempotencyKey, requestFingerprint, nowSec).run();
+
+          if ((reserveRes.meta?.changes ?? 0) === 1) {
+            reservedIdempotency = true;
+          } else {
+            const existingIdem: any = await env.DB.prepare(
+              'SELECT payload_sha256, job_id FROM job_idempotency_keys WHERE tenant_id = ? AND idempotency_key = ?'
+            ).bind(tenantId, idempotencyKey).first();
+            if (!existingIdem) {
+              return new Response(JSON.stringify({ error: 'Idempotency conflict; please retry.' }), { status: 409, headers });
+            }
+            if (existingIdem.payload_sha256 !== requestFingerprint) {
+              return new Response(JSON.stringify({ error: 'Idempotency key reused with different document or print settings.' }), {
                 status: 409,
                 headers
               });
             }
-            const existingJob: any = await env.DB.prepare('SELECT id, status, original_filename, printer_id, tenant_id FROM print_jobs WHERE id = ?')
-              .bind(existingIdem.job_id).first();
+            if (existingIdem.job_id === 'reserved') {
+              return new Response(JSON.stringify({ error: 'Identical submission already in progress; please retry shortly.' }), {
+                status: 409,
+                headers
+              });
+            }
+            const existingJob: any = await env.DB.prepare(
+              'SELECT id, status, original_filename, printer_id, tenant_id FROM print_jobs WHERE id = ?'
+            ).bind(existingIdem.job_id).first();
             return new Response(JSON.stringify({
               success: true,
               idempotentReplay: true,
-              job: existingJob ? { id: existingJob.id, status: existingJob.status, filename: existingJob.original_filename, printerId: existingJob.printer_id, tenantId: existingJob.tenant_id } : { id: existingIdem.job_id }
+              job: existingJob
+                ? { id: existingJob.id, status: existingJob.status, filename: existingJob.original_filename, printerId: existingJob.printer_id, tenantId: existingJob.tenant_id }
+                : { id: existingIdem.job_id }
             }), { status: 200, headers });
           }
         }
 
-        const res = await api.createJob({
-          tenantId,
-          userId,
-          userEmail,
-          guestName,
-          printerId: body.printerId,
-          filename: body.filename,
-          fileBytes,
-          settings: body.settings
-        });
+        let res: any;
+        try {
+          res = await api.createJob({
+            tenantId,
+            userId,
+            userEmail,
+            guestName,
+            printerId: body.printerId,
+            filename: body.filename,
+            fileBytes,
+            settings: body.settings
+          });
+        } catch (err) {
+          if (reservedIdempotency && env.DB) {
+            await env.DB.prepare('DELETE FROM job_idempotency_keys WHERE tenant_id = ? AND idempotency_key = ? AND job_id = ?')
+              .bind(tenantId, idempotencyKey, 'reserved').run();
+          }
+          throw err;
+        }
 
-        if (res.success && res.job && idempotencyKey && env.DB) {
-          await env.DB.prepare(
-            'INSERT OR IGNORE INTO job_idempotency_keys (tenant_id, idempotency_key, payload_sha256, job_id, created_at) VALUES (?, ?, ?, ?, ?)'
-          ).bind(tenantId, idempotencyKey, payloadSha256, res.job.id, Math.floor(Date.now() / 1000)).run();
+        if (reservedIdempotency && env.DB) {
+          if (res.success && res.job) {
+            await env.DB.prepare(
+              'UPDATE job_idempotency_keys SET job_id = ? WHERE tenant_id = ? AND idempotency_key = ?'
+            ).bind(res.job.id, tenantId, idempotencyKey).run();
+          } else {
+            await env.DB.prepare(
+              'DELETE FROM job_idempotency_keys WHERE tenant_id = ? AND idempotency_key = ? AND job_id = ?'
+            ).bind(tenantId, idempotencyKey, 'reserved').run();
+          }
         }
 
         const responsePayload = res.job
@@ -1914,10 +1957,10 @@ export default {
         if (Number(row.expires_at) <= now) return new Response(JSON.stringify({ error: 'Pairing code expired.' }), { status: 401, headers });
 
         const markRes = await env.DB.prepare(
-          'UPDATE device_pairing_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL'
-        ).bind(now, codeHash).run();
+          'UPDATE device_pairing_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?'
+        ).bind(now, codeHash, now).run();
         if ((markRes.meta?.changes ?? 0) === 0) {
-          return new Response(JSON.stringify({ error: 'Pairing code already used.' }), { status: 409, headers });
+          return new Response(JSON.stringify({ error: 'Pairing code expired or already used.' }), { status: 409, headers });
         }
 
         const deviceId = `dev_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
