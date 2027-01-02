@@ -153,7 +153,7 @@ public sealed class IppServer : IAsyncDisposable
 
     private sealed record ParsedIppAttributes(string? DocumentFormat, string? JobName, int Copies, int? JobId);
 
-    private static ParsedIppAttributes ParseIppAttributes(byte[] req, int start, int end)
+    private static (ParsedIppAttributes Attrs, int DataOffset) ParseIppAttributesAndDataOffset(byte[] req, int start)
     {
         string? docFmt = null;
         string? jobName = null;
@@ -161,19 +161,23 @@ public sealed class IppServer : IAsyncDisposable
         int? jobId = null;
 
         int i = start;
-        while (i < end)
+        while (i < req.Length)
         {
             byte tag = req[i++];
-            if (tag <= 0x05) continue; // delimiter tag
-            if (i + 2 > end) break;
+            if (tag == 0x03) // end-of-attributes-tag
+            {
+                return (new ParsedIppAttributes(docFmt, jobName, copies, jobId), i);
+            }
+            if (tag <= 0x05) continue; // group delimiter tag (0x01, 0x02, 0x04, 0x05)
+            if (i + 2 > req.Length) break;
             ushort nameLen = BinaryPrimitives.ReadUInt16BigEndian(req.AsSpan(i, 2));
             i += 2;
-            if (i + nameLen + 2 > end) break;
+            if (i + nameLen + 2 > req.Length) break;
             string name = nameLen > 0 ? Encoding.ASCII.GetString(req, i, nameLen) : "";
             i += nameLen;
             ushort valLen = BinaryPrimitives.ReadUInt16BigEndian(req.AsSpan(i, 2));
             i += 2;
-            if (i + valLen > end) break;
+            if (i + valLen > req.Length) break;
 
             if ((tag == 0x21 || tag == 0x23) && valLen == 4)
             {
@@ -189,7 +193,7 @@ public sealed class IppServer : IAsyncDisposable
             }
             i += valLen;
         }
-        return new ParsedIppAttributes(docFmt, jobName, copies, jobId);
+        return (new ParsedIppAttributes(docFmt, jobName, copies, jobId), req.Length);
     }
 
     private byte[] HandleCreateJob(int reqId, ParsedIppAttributes attrs)

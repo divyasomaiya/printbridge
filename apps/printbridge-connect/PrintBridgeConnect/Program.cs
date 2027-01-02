@@ -51,9 +51,40 @@ public static class Program
             Console.WriteLine("[REGISTER_SKIP] Printer registration is Windows-only.");
             return 1;
         }
+        string exePath = Environment.ProcessPath ?? Process.GetCurrentProcess().MainModule?.FileName ?? "PrintBridgeConnect.exe";
         string ippUrl = $"http://127.0.0.1:{IppServer.DefaultPort}/ipp/dtc-office/";
         string ps = $@"
 $ErrorActionPreference = 'Continue'
+$portOpen = $false
+try {{
+  $tcp = New-Object System.Net.Sockets.TcpClient
+  $iar = $tcp.BeginConnect('127.0.0.1', {IppServer.DefaultPort}, $null, $null)
+  if ($iar.AsyncWaitHandle.WaitOne(500, $false) -and $tcp.Connected) {{ $portOpen = $true }}
+  $tcp.Close()
+}} catch {{}}
+
+if (-not $portOpen) {{
+  Start-Process -FilePath '{exePath}' -WindowStyle Hidden
+  for ($i = 0; $i -lt 20; $i++) {{
+    Start-Sleep -Milliseconds 500
+    try {{
+      $tcp = New-Object System.Net.Sockets.TcpClient
+      $iar = $tcp.BeginConnect('127.0.0.1', {IppServer.DefaultPort}, $null, $null)
+      if ($iar.AsyncWaitHandle.WaitOne(500, $false) -and $tcp.Connected) {{
+        $portOpen = $true
+        $tcp.Close()
+        break
+      }}
+      $tcp.Close()
+    }} catch {{}}
+  }}
+}}
+
+if (-not $portOpen) {{
+  Write-Error 'PrintBridgeConnect listener did not become ready on 127.0.0.1:{IppServer.DefaultPort}.'
+  exit 1
+}}
+
 $p = Get-Printer -Name '{PrinterName}' -ErrorAction SilentlyContinue
 if (-not $p) {{
   try {{

@@ -160,3 +160,78 @@ jobs:
             apps/printbridge-connect/connect-ci-diagnostics.txt
             apps/printbridge-connect/ipp-requests.log
             ${{ runner.temp }}/connect-capture/*.bin
+
+  installer-acceptance:
+    name: Mandatory Installer Acceptance (Clean Install, Print, Restart, Uninstall)
+    needs: build-and-package
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PrintBridgeConnectSetup-test
+          path: installer-bin
+
+      - name: Run Installer Acceptance Suite
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $log = "installer-acceptance-diagnostics.txt"
+          $installLog = Join-Path $env:RUNNER_TEMP "inno-install.log"
+          $instExe = "installer-bin/PrintBridgeConnectSetup-test.exe"
+
+          "=== 1. Silent Install ===" | Set-Content $log
+          $pInst = Start-Process -FilePath $instExe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/LOG=$installLog" -Wait -PassThru
+          "INSTALL_EXIT: $($pInst.ExitCode)" | Add-Content $log
+          if ($pInst.ExitCode -ne 0) { throw "Installer failed with exit code $($pInst.ExitCode)" }
+
+          Start-Sleep -Seconds 2
+          $proc = Get-Process -Name "PrintBridgeConnect" -ErrorAction SilentlyContinue
+          if (-not $proc) { throw "PrintBridgeConnect.exe is not running after install!" }
+          "LISTENER_RUNNING_PID: $($proc.Id -join ',')" | Add-Content $log
+
+          $printer = Get-Printer -Name "PrintBridge by DTC - Office Printer" -ErrorAction SilentlyContinue
+          if (-not $printer) { throw "Printer 'PrintBridge by DTC - Office Printer' not registered by installer!" }
+          "PRINTER_REGISTERED: $($printer.Name) | Driver=$($printer.DriverName) | Port=$($printer.PortName)" | Add-Content $log
+
+          "=== 2. PrintDocument Submission #1 ===" | Add-Content $log
+          Add-Type -AssemblyName System.Drawing
+          $doc = New-Object System.Drawing.Printing.PrintDocument
+          $doc.PrinterSettings.PrinterName = "PrintBridge by DTC - Office Printer"
+          $doc.DocumentName = "Installer-Acceptance-1.pdf"
+          $doc.add_PrintPage({ param($s, $e) $e.Graphics.DrawString("Installer Acceptance #1", (New-Object System.Drawing.Font("Arial", 12)), [System.Drawing.Brushes]::Black, 100, 100); $e.HasMorePages = $false })
+          $doc.Print()
+          Start-Sleep -Seconds 2
+          "PRINT_1_OK" | Add-Content $log
+
+          "=== 3. Restart Listener & PrintDocument #2 ===" | Add-Content $log
+          Stop-Process -Name "PrintBridgeConnect" -Force
+          Start-Sleep -Seconds 1
+          $appExe = Join-Path $env:LOCALAPPDATA "PrintBridgeConnect\PrintBridgeConnect.exe"
+          Start-Process -FilePath $appExe -WindowStyle Hidden
+          Start-Sleep -Seconds 2
+          $printer2 = Get-Printer -Name "PrintBridge by DTC - Office Printer" -ErrorAction SilentlyContinue
+          if (-not $printer2) { throw "Printer did not survive listener restart!" }
+          $doc.DocumentName = "Installer-Acceptance-2.pdf"
+          $doc.Print()
+          Start-Sleep -Seconds 2
+          "PRINT_2_AFTER_RESTART_OK" | Add-Content $log
+
+          "=== 4. Silent Uninstall & Cleanup Verification ===" | Add-Content $log
+          $uninst = Join-Path $env:LOCALAPPDATA "PrintBridgeConnect\unins000.exe"
+          $pUninst = Start-Process -FilePath $uninst -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
+          "UNINSTALL_EXIT: $($pUninst.ExitCode)" | Add-Content $log
+          Start-Sleep -Seconds 2
+          $printerAfter = Get-Printer -Name "PrintBridge by DTC - Office Printer" -ErrorAction SilentlyContinue
+          if ($printerAfter) { throw "Printer was NOT removed on uninstall!" }
+          $procAfter = Get-Process -Name "PrintBridgeConnect" -ErrorAction SilentlyContinue
+          if ($procAfter) { throw "Orphaned PrintBridgeConnect.exe process remains after uninstall!" }
+          "UNINSTALL_CLEANUP_OK" | Add-Content $log
+          Get-Content $log
+
+      - name: Upload Installer Acceptance Diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrintBridgeConnect-installer-acceptance
+          path: installer-acceptance-diagnostics.txt
