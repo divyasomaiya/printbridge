@@ -5,8 +5,8 @@ on:
     branches: [ "feat/native-printing-poc" ]
 
 jobs:
-  build-connect-poc:
-    name: Test & Package PrintBridgeConnect POC (win-x64)
+  build-and-package:
+    name: Build, Test & Package PrintBridgeConnect (win-x64)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,36 +23,6 @@ jobs:
             -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o apps/printbridge-connect/dist
           & apps/printbridge-connect/dist/PrintBridgeConnect.exe --smoke
           Compress-Archive -Path apps/printbridge-connect/dist/* -DestinationPath apps/printbridge-connect/PrintBridgeConnect-portable-test.zip -Force
-
-      - name: Test Real Windows Printer Registration & PrintDocument Pipeline
-        run: |
-          $capDir = Join-Path $env:RUNNER_TEMP "connect-capture"
-          $diagLog = "apps/printbridge-connect/connect-ci-diagnostics.txt"
-          New-Item -ItemType Directory -Force -Path $capDir | Out-Null
-          $srv = Start-Process -FilePath "apps/printbridge-connect/dist/PrintBridgeConnect.exe" -ArgumentList "--capture-dir",$capDir -PassThru -WindowStyle Hidden
-          Start-Sleep -Seconds 2
-          try {
-            "=== Available IPP Drivers ===" | Set-Content $diagLog
-            Get-PrinterDriver | Where-Object { $_.Name -like "*IPP*" } | Format-List Name,Manufacturer | Out-String | Add-Content $diagLog
-
-            "=== Register Printer Attempt ===" | Add-Content $diagLog
-            $ErrorActionPreference = 'Continue'
-            $regOut = & apps/printbridge-connect/dist/PrintBridgeConnect.exe --register-printer 2>&1 | Out-String
-            $regOut | Add-Content $diagLog
-            Write-Host $regOut
-
-            $p = Get-Printer -Name "PrintBridge by DTC — Office Printer" -ErrorAction SilentlyContinue
-            if ($p) {
-              "REGISTERED_OK: $($p.Name) | Driver=$($p.DriverName) | Port=$($p.PortName)" | Add-Content $diagLog
-              & apps/printbridge-connect/dist/PrintBridgeConnect.exe --unregister-printer 2>&1 | Out-String | Add-Content $diagLog
-            } else {
-              "REGISTRATION_NOT_AVAILABLE_ON_RUNNER: See driver/error output above." | Add-Content $diagLog
-            }
-          }
-          finally {
-            Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue
-          }
-          Get-Content $diagLog
 
       - name: Compile PrintBridgeConnectSetup-test.exe
         run: |
@@ -87,10 +57,105 @@ jobs:
           name: PrintBridgeConnectSetup-test
           path: apps/printbridge-connect/dist-installer/PrintBridgeConnectSetup-test.exe
 
-      - name: Upload Diagnostics & Checksums
+      - name: Upload Checksums
         uses: actions/upload-artifact@v4
         with:
-          name: PrintBridgeConnect-diagnostics
+          name: PrintBridgeConnect-checksums
+          path: apps/printbridge-connect/SHA256SUMS.txt
+
+  experimental-windows-ipp:
+    name: Experimental Windows IPP Registration & Print Pipeline
+    needs: build-and-package
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: PrintBridgeConnect-test
+          path: apps/printbridge-connect/dist
+
+      - name: Probe Environment & Test Add-Printer -IppURL
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $capDir = Join-Path $env:RUNNER_TEMP "connect-capture"
+          $diagLog = "apps/printbridge-connect/connect-ci-diagnostics.txt"
+          $ippLog = "apps/printbridge-connect/ipp-requests.log"
+          New-Item -ItemType Directory -Force -Path $capDir | Out-Null
+
+          "=== Windows & PowerShell Environment ===" | Set-Content $diagLog
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber | Format-List | Out-String | Add-Content $diagLog
+          $PSVersionTable | Format-Table | Out-String | Add-Content $diagLog
+
+          "=== PrintManagement & Add-Printer Syntax ===" | Add-Content $diagLog
+          Get-Module -ListAvailable PrintManagement | Format-List Name,Version,Path | Out-String | Add-Content $diagLog
+          (Get-Command Add-Printer -Syntax) | Out-String | Add-Content $diagLog
+
+          "=== Spooler & IPP Drivers ===" | Add-Content $diagLog
+          Get-Service Spooler | Format-List Name,Status,StartType | Out-String | Add-Content $diagLog
+          Get-PrinterDriver | Where-Object { $_.Name -like "*IPP*" } | Format-List Name,Manufacturer | Out-String | Add-Content $diagLog
+
+          $srv = Start-Process -FilePath "apps/printbridge-connect/dist/PrintBridgeConnect.exe" -ArgumentList "--capture-dir",$capDir,"--ipp-log",$ippLog -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 2
+          $regSuccess = $false
+          try {
+            "=== Register Printer via Add-Printer -IppURL ===" | Add-Content $diagLog
+            $job = Start-Job -ScriptBlock {
+              try {
+                Add-Printer -Name "PrintBridge by DTC - Office Printer" -IppURL "http://127.0.0.1:16310/ipp/dtc-office/" -ErrorAction Stop
+                "ADD_PRINTER_OK"
+              } catch {
+                "ADD_PRINTER_ERR: $($_.Exception.Message)"
+              }
+            }
+            $done = Wait-Job -Job $job -Timeout 45
+            if ($done) {
+              Receive-Job -Job $job | Out-String | Add-Content $diagLog
+            } else {
+              Stop-Job -Job $job
+              "ADD_PRINTER_TIMEOUT_45S" | Add-Content $diagLog
+            }
+            Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
+
+            $p = Get-Printer -Name "PrintBridge by DTC - Office Printer" -ErrorAction SilentlyContinue
+            if ($p) {
+              $regSuccess = $true
+              "REGISTERED_OK: $($p.Name) | Driver=$($p.DriverName) | Port=$($p.PortName)" | Add-Content $diagLog
+
+              "=== Synthetic PrintDocument Submission ===" | Add-Content $diagLog
+              Add-Type -AssemblyName System.Drawing
+              $doc = New-Object System.Drawing.Printing.PrintDocument
+              $doc.PrinterSettings.PrinterName = "PrintBridge by DTC - Office Printer"
+              $doc.DocumentName = "PrintBridge-NP21-Synthetic.pdf"
+              $doc.add_PrintPage({
+                param($sender, $e)
+                $font = New-Object System.Drawing.Font("Arial", 14)
+                $e.Graphics.DrawString("PrintBridge by DTC - NP-2.1 Synthetic Test", $font, [System.Drawing.Brushes]::Black, 100, 100)
+                $e.HasMorePages = $false
+              })
+              $doc.Print()
+              Start-Sleep -Seconds 3
+              $captured = Get-ChildItem -Path $capDir -File -ErrorAction SilentlyContinue
+              "CAPTURED_FILES_COUNT: $($captured.Count)" | Add-Content $diagLog
+              $captured | ForEach-Object { "CAPTURED: $($_.Name) ($($_.Length) bytes)" | Add-Content $diagLog }
+
+              Remove-Printer -Name "PrintBridge by DTC - Office Printer" -ErrorAction SilentlyContinue
+            } else {
+              "REGISTRATION_FAILED: Printer not present after Add-Printer -IppURL." | Add-Content $diagLog
+            }
+          } finally {
+            Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue
+          }
+          Get-Content $diagLog
+          if (-not $regSuccess) { exit 1 }
+
+      - name: Upload Experimental Diagnostics Always
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrintBridgeConnect-experimental-diagnostics
           path: |
             apps/printbridge-connect/connect-ci-diagnostics.txt
-            apps/printbridge-connect/SHA256SUMS.txt
+            apps/printbridge-connect/ipp-requests.log

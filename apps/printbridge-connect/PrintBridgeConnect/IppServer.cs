@@ -35,6 +35,7 @@ public sealed class IppServer : IAsyncDisposable
     public const int DefaultPort = 16310;
     private readonly HttpListener _listener = new();
     private readonly ICloudJobSubmitter _submitter;
+    private readonly string? _ippLogPath;
     private readonly Dictionary<int, (string Name, string CloudId, string State)> _jobs = new();
     private int _nextJobId = 1;
     private CancellationTokenSource? _cts;
@@ -43,9 +44,10 @@ public sealed class IppServer : IAsyncDisposable
     public int Port { get; }
     public string EndpointUrl => $"http://127.0.0.1:{Port}/ipp/dtc-office/";
 
-    public IppServer(ICloudJobSubmitter submitter, int port = DefaultPort)
+    public IppServer(ICloudJobSubmitter submitter, int port = DefaultPort, string? ippLogPath = null)
     {
         _submitter = submitter;
+        _ippLogPath = ippLogPath;
         Port = port == 0 ? GetFreePort() : port;
         _listener.Prefixes.Add(EndpointUrl);
     }
@@ -79,6 +81,16 @@ public sealed class IppServer : IAsyncDisposable
         }
     }
 
+    private void LogIpp(string line)
+    {
+        string entry = $"[{DateTime.UtcNow:o}] {line}";
+        Console.WriteLine(entry);
+        if (!string.IsNullOrEmpty(_ippLogPath))
+        {
+            try { File.AppendAllText(_ippLogPath, entry + Environment.NewLine); } catch { }
+        }
+    }
+
     private async Task HandleRequestAsync(HttpListenerContext ctx, CancellationToken ct)
     {
         try
@@ -87,15 +99,17 @@ public sealed class IppServer : IAsyncDisposable
             await ctx.Request.InputStream.CopyToAsync(ms, ct);
             byte[] reqBytes = ms.ToArray();
 
-            byte[] respBytes = ProcessIppRequest(reqBytes, ct).GetAwaiter().GetResult();
+            LogIpp($"HTTP {ctx.Request.HttpMethod} {ctx.Request.RawUrl} Content-Type={ctx.Request.ContentType} Bytes={reqBytes.Length}");
+            byte[] respBytes = await ProcessIppRequest(reqBytes, ct);
             ctx.Response.StatusCode = 200;
             ctx.Response.ContentType = "application/ipp";
             ctx.Response.ContentLength64 = respBytes.Length;
             await ctx.Response.OutputStream.WriteAsync(respBytes, ct);
             ctx.Response.Close();
         }
-        catch
+        catch (Exception ex)
         {
+            LogIpp($"HTTP_ERR {ex.Message}");
             ctx.Response.StatusCode = 400;
             ctx.Response.Close();
         }
@@ -106,6 +120,7 @@ public sealed class IppServer : IAsyncDisposable
         if (req.Length < 8) throw new InvalidDataException("IPP request too short.");
         ushort opId = BinaryPrimitives.ReadUInt16BigEndian(req.AsSpan(2, 2));
         int reqId = BinaryPrimitives.ReadInt32BigEndian(req.AsSpan(4, 4));
+        LogIpp($"IPP_OP op=0x{opId:X4} reqId={reqId}");
 
         // Find end-of-attributes tag (0x03)
         int dataOffset = Array.IndexOf(req, (byte)0x03, 8);
@@ -116,10 +131,30 @@ public sealed class IppServer : IAsyncDisposable
         {
             0x000B => BuildGetPrinterAttributesResponse(reqId),
             0x0004 => BuildSimpleStatusResponse(reqId, 0x0000), // Validate-Job
-            0x0002 => await HandlePrintJobAsync(reqId, req[dataOffset..], ct),
+            0x0005 => HandleCreateJob(reqId),
+            0x0006 => await HandlePrintJobAsync(reqId, req[dataOffset..], ct), // Send-Document
+            0x0002 => await HandlePrintJobAsync(reqId, req[dataOffset..], ct), // Print-Job
+            0x0008 => BuildSimpleStatusResponse(reqId, 0x0000), // Cancel-Job
             0x0009 => HandleGetJobAttributes(reqId),
+            0x000A => BuildSimpleStatusResponse(reqId, 0x0000), // Get-Jobs
             _ => BuildSimpleStatusResponse(reqId, 0x0501) // server-error-operation-not-supported
         };
+    }
+
+    private byte[] HandleCreateJob(int reqId)
+    {
+        int jobId = Interlocked.Increment(ref _nextJobId);
+        lock (_jobs) _jobs[jobId] = ($"IPP_Job_{jobId}", "", "pending-held");
+        using var ms = new MemoryStream();
+        WriteHeader(ms, 0x0000, reqId);
+        ms.WriteByte(0x01);
+        WriteAttr(ms, 0x47, "attributes-charset", "utf-8");
+        WriteAttr(ms, 0x48, "attributes-natural-language", "en");
+        ms.WriteByte(0x02);
+        WriteIntAttr(ms, 0x21, "job-id", jobId);
+        WriteIntAttr(ms, 0x23, "job-state", 4); // pending-held
+        ms.WriteByte(0x03);
+        return ms.ToArray();
     }
 
     private async Task<byte[]> HandlePrintJobAsync(int reqId, byte[] docBytes, CancellationToken ct)
@@ -162,12 +197,28 @@ public sealed class IppServer : IAsyncDisposable
         WriteAttr(ms, 0x48, "attributes-natural-language", "en");
         ms.WriteByte(0x04); // printer-attributes-tag
         WriteAttr(ms, 0x45, "printer-uri-supported", EndpointUrl);
-        WriteAttr(ms, 0x42, "printer-name", "PrintBridge by DTC — Office Printer");
+        WriteAttr(ms, 0x45, "printer-uuid", "urn:uuid:8f6a9a2b-7b41-4a1e-9c35-3a8d5e110002");
+        WriteAttr(ms, 0x44, "uri-authentication-supported", "none");
+        WriteAttr(ms, 0x44, "uri-security-supported", "none");
+        WriteAttr(ms, 0x42, "printer-name", "PrintBridge by DTC - Office Printer");
+        WriteBoolAttr(ms, "printer-is-accepting-jobs", true);
+        WriteIntAttr(ms, 0x21, "queued-job-count", 0);
+        WriteIntAttr(ms, 0x23, "printer-state", 3); // idle
+        WriteAttr(ms, 0x44, "printer-state-reasons", "none");
+        WriteAttr(ms, 0x44, "ipp-versions-supported", "1.1");
+        WriteAttr(ms, 0x44, "", "2.0");
+        WriteAttr(ms, 0x47, "charset-configured", "utf-8");
+        WriteAttr(ms, 0x47, "charset-supported", "utf-8");
+        WriteAttr(ms, 0x48, "natural-language-configured", "en");
+        WriteAttr(ms, 0x48, "generated-natural-language-supported", "en");
         WriteBoolAttr(ms, "color-supported", false); // HP LaserJet M1136 is monochrome
         WriteAttr(ms, 0x44, "sides-supported", "one-sided");
+        WriteAttr(ms, 0x44, "media-default", "iso_a4_210x297mm");
+        WriteAttr(ms, 0x44, "media-supported", "iso_a4_210x297mm");
+        WriteAttr(ms, 0x44, "", "na_letter_8.5x11in");
+        WriteAttr(ms, 0x49, "document-format-default", "application/pdf");
         WriteAttr(ms, 0x49, "document-format-supported", "application/pdf");
         WriteAttr(ms, 0x49, "", "image/pwg-raster");
-        WriteIntAttr(ms, 0x23, "printer-state", 3); // idle
         ms.WriteByte(0x03);
         return ms.ToArray();
     }

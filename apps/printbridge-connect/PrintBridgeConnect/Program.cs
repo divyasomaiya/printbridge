@@ -4,7 +4,7 @@ namespace PrintBridgeConnect;
 
 public static class Program
 {
-    public const string PrinterName = "PrintBridge by DTC — Office Printer";
+    public const string PrinterName = "PrintBridge by DTC - Office Printer";
 
     public static async Task<int> Main(string[] args)
     {
@@ -26,7 +26,14 @@ public static class Program
             captureDir = args[capIdx + 1];
         }
 
-        await using var server = new IppServer(new MockCloudJobSubmitter(captureDir), IppServer.DefaultPort);
+        string? ippLogPath = null;
+        int logIdx = Array.IndexOf(args, "--ipp-log");
+        if (logIdx >= 0 && logIdx + 1 < args.Length)
+        {
+            ippLogPath = args[logIdx + 1];
+        }
+
+        await using var server = new IppServer(new MockCloudJobSubmitter(captureDir), IppServer.DefaultPort, ippLogPath);
         server.Start();
         Console.WriteLine($"Listening on {server.EndpointUrl}");
         if (args.Contains("--smoke"))
@@ -44,19 +51,23 @@ public static class Program
             Console.WriteLine("[REGISTER_SKIP] Printer registration is Windows-only.");
             return 1;
         }
-        string portUrl = $"http://127.0.0.1:{IppServer.DefaultPort}/ipp/dtc-office/";
+        string ippUrl = $"http://127.0.0.1:{IppServer.DefaultPort}/ipp/dtc-office/";
         string ps = $@"
 $ErrorActionPreference = 'Continue'
 $p = Get-Printer -Name '{PrinterName}' -ErrorAction SilentlyContinue
 if (-not $p) {{
-  Start-Process -FilePath 'rundll32.exe' -ArgumentList 'printui.dll,PrintUIEntry','/if','/b','{PrinterName}','/r','{portUrl}','/m','Microsoft IPP Class Driver','/q' -Wait -NoNewWindow
+  try {{
+    Add-Printer -Name '{PrinterName}' -IppURL '{ippUrl}' -ErrorAction Stop
+  }} catch {{
+    Write-Error ""Add-Printer -IppURL failed: $($_.Exception.Message)""
+  }}
 }}
 $p2 = Get-Printer -Name '{PrinterName}' -ErrorAction SilentlyContinue
 if ($p2) {{
   $p2 | Format-List Name,DriverName,PortName,PrinterStatus
   exit 0
 }} else {{
-  Write-Error 'printui.dll PrintUIEntry did not register {PrinterName} (Internet Printing Client / Spooler may be unavailable).'
+  Write-Error 'Printer {PrinterName} was not registered via Add-Printer -IppURL.'
   exit 1
 }}
 ";
