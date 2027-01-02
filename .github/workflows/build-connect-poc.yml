@@ -1,0 +1,27 @@
+name: Build PrintBridge Connect POC
+
+on:
+  push:
+    branches: [ "feat/native-printing-poc" ]
+
+jobs:
+  build-connect-poc:
+    name: Test & Package PrintBridgeConnect POC (win-x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Run PrintBridgeConnect IPP POC Tests
+        run: dotnet test apps/printbridge-connect/PrintBridgeConnect.Tests/PrintBridgeConnect.Tests.csproj --verbosity normal
+      - name: Publish PrintBridgeConnect-test (win-x64)
+        run: |
+          dotnet publish apps/printbridge-connect/PrintBridgeConnect/PrintBridgeConnect.csproj `
+            -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o apps/printbridge-connect/dist
+          & apps/printbridge-connect/dist/PrintBridgeConnect.exe --smoke
+      - name: Upload PrintBridgeConnect-test artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrintBridgeConnect-test
+          path: apps/printbridge-connect/dist/PrintBridgeConnect.exe

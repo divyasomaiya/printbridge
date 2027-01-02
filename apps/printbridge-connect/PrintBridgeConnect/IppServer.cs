@@ -1,0 +1,223 @@
+using System.Buffers.Binary;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+
+namespace PrintBridgeConnect;
+
+public interface ICloudJobSubmitter
+{
+    Task<string> SubmitJobAsync(string jobName, int copies, byte[] documentBytes, CancellationToken ct = default);
+}
+
+public class MockCloudJobSubmitter : ICloudJobSubmitter
+{
+    public List<(string JobName, int Copies, byte[] Bytes)> SubmittedJobs { get; } = new();
+    public Task<string> SubmitJobAsync(string jobName, int copies, byte[] documentBytes, CancellationToken ct = default)
+    {
+        SubmittedJobs.Add((jobName, copies, documentBytes));
+        return Task.FromResult($"cloud_job_{SubmittedJobs.Count}");
+    }
+}
+
+public sealed class IppServer : IAsyncDisposable
+{
+    private readonly HttpListener _listener = new();
+    private readonly ICloudJobSubmitter _submitter;
+    private readonly Dictionary<int, (string Name, string CloudId, string State)> _jobs = new();
+    private int _nextJobId = 1;
+    private CancellationTokenSource? _cts;
+    private Task? _loopTask;
+
+    public int Port { get; }
+    public string EndpointUrl => $"http://127.0.0.1:{Port}/ipp/dtc-office/";
+
+    public IppServer(ICloudJobSubmitter submitter, int port = 0)
+    {
+        _submitter = submitter;
+        Port = port == 0 ? GetFreePort() : port;
+        _listener.Prefixes.Add(EndpointUrl);
+    }
+
+    private static int GetFreePort()
+    {
+        using var l = new TcpListener(IPAddress.Loopback, 0);
+        l.Start();
+        return ((IPEndPoint)l.LocalEndpoint).Port;
+    }
+
+    public void Start()
+    {
+        _listener.Start();
+        _cts = new CancellationTokenSource();
+        _loopTask = Task.Run(() => AcceptLoopAsync(_cts.Token));
+    }
+
+    private async Task AcceptLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested && _listener.IsListening)
+        {
+            try
+            {
+                var ctx = await _listener.GetContextAsync().WaitAsync(ct);
+                _ = Task.Run(() => HandleRequestAsync(ctx, ct), ct);
+            }
+            catch (OperationCanceledException) { break; }
+            catch (HttpListenerException) { break; }
+            catch { }
+        }
+    }
+
+    private async Task HandleRequestAsync(HttpListenerContext ctx, CancellationToken ct)
+    {
+        try
+        {
+            using var ms = new MemoryStream();
+            await ctx.Request.InputStream.CopyToAsync(ms, ct);
+            byte[] reqBytes = ms.ToArray();
+
+            byte[] respBytes = ProcessIppRequest(reqBytes, ct).GetAwaiter().GetResult();
+            ctx.Response.StatusCode = 200;
+            ctx.Response.ContentType = "application/ipp";
+            ctx.Response.ContentLength64 = respBytes.Length;
+            await ctx.Response.OutputStream.WriteAsync(respBytes, ct);
+            ctx.Response.Close();
+        }
+        catch
+        {
+            ctx.Response.StatusCode = 400;
+            ctx.Response.Close();
+        }
+    }
+
+    public async Task<byte[]> ProcessIppRequest(byte[] req, CancellationToken ct = default)
+    {
+        if (req.Length < 8) throw new InvalidDataException("IPP request too short.");
+        ushort opId = BinaryPrimitives.ReadUInt16BigEndian(req.AsSpan(2, 2));
+        int reqId = BinaryPrimitives.ReadInt32BigEndian(req.AsSpan(4, 4));
+
+        // Find end-of-attributes tag (0x03)
+        int dataOffset = Array.IndexOf(req, (byte)0x03, 8);
+        if (dataOffset < 0) dataOffset = req.Length;
+        else dataOffset += 1;
+
+        return opId switch
+        {
+            0x000B => BuildGetPrinterAttributesResponse(reqId),
+            0x0004 => BuildSimpleStatusResponse(reqId, 0x0000), // Validate-Job
+            0x0002 => await HandlePrintJobAsync(reqId, req[dataOffset..], ct),
+            0x0009 => HandleGetJobAttributes(reqId),
+            _ => BuildSimpleStatusResponse(reqId, 0x0501) // server-error-operation-not-supported
+        };
+    }
+
+    private async Task<byte[]> HandlePrintJobAsync(int reqId, byte[] docBytes, CancellationToken ct)
+    {
+        int jobId = Interlocked.Increment(ref _nextJobId);
+        string cloudId = await _submitter.SubmitJobAsync($"IPP_Job_{jobId}", 1, docBytes, ct);
+        lock (_jobs) _jobs[jobId] = ($"IPP_Job_{jobId}", cloudId, "pending");
+
+        using var ms = new MemoryStream();
+        WriteHeader(ms, 0x0000, reqId);
+        ms.WriteByte(0x01); // operation-attributes-tag
+        WriteAttr(ms, 0x47, "attributes-charset", "utf-8");
+        WriteAttr(ms, 0x48, "attributes-natural-language", "en");
+        ms.WriteByte(0x02); // job-attributes-tag
+        WriteIntAttr(ms, 0x21, "job-id", jobId);
+        WriteIntAttr(ms, 0x23, "job-state", 3); // pending
+        ms.WriteByte(0x03); // end-of-attributes
+        return ms.ToArray();
+    }
+
+    private byte[] HandleGetJobAttributes(int reqId)
+    {
+        using var ms = new MemoryStream();
+        WriteHeader(ms, 0x0000, reqId);
+        ms.WriteByte(0x01);
+        WriteAttr(ms, 0x47, "attributes-charset", "utf-8");
+        WriteAttr(ms, 0x48, "attributes-natural-language", "en");
+        ms.WriteByte(0x02);
+        WriteIntAttr(ms, 0x23, "job-state", 3);
+        ms.WriteByte(0x03);
+        return ms.ToArray();
+    }
+
+    private byte[] BuildGetPrinterAttributesResponse(int reqId)
+    {
+        using var ms = new MemoryStream();
+        WriteHeader(ms, 0x0000, reqId);
+        ms.WriteByte(0x01);
+        WriteAttr(ms, 0x47, "attributes-charset", "utf-8");
+        WriteAttr(ms, 0x48, "attributes-natural-language", "en");
+        ms.WriteByte(0x04); // printer-attributes-tag
+        WriteAttr(ms, 0x45, "printer-uri-supported", EndpointUrl);
+        WriteAttr(ms, 0x42, "printer-name", "PrintBridge by DTC — Office Printer");
+        WriteBoolAttr(ms, "color-supported", false); // HP LaserJet M1136 is monochrome
+        WriteAttr(ms, 0x44, "sides-supported", "one-sided");
+        WriteAttr(ms, 0x49, "document-format-supported", "application/pdf");
+        WriteAttr(ms, 0x49, "", "image/pwg-raster");
+        WriteIntAttr(ms, 0x23, "printer-state", 3); // idle
+        ms.WriteByte(0x03);
+        return ms.ToArray();
+    }
+
+    private static byte[] BuildSimpleStatusResponse(int reqId, ushort statusCode)
+    {
+        using var ms = new MemoryStream();
+        WriteHeader(ms, statusCode, reqId);
+        ms.WriteByte(0x01);
+        WriteAttr(ms, 0x47, "attributes-charset", "utf-8");
+        WriteAttr(ms, 0x48, "attributes-natural-language", "en");
+        ms.WriteByte(0x03);
+        return ms.ToArray();
+    }
+
+    private static void WriteHeader(Stream s, ushort status, int reqId)
+    {
+        s.WriteByte(0x01); s.WriteByte(0x01); // IPP 1.1
+        Span<byte> buf = stackalloc byte[6];
+        BinaryPrimitives.WriteUInt16BigEndian(buf[..2], status);
+        BinaryPrimitives.WriteInt32BigEndian(buf[2..], reqId);
+        s.Write(buf);
+    }
+
+    private static void WriteAttr(Stream s, byte tag, string name, string value)
+    {
+        s.WriteByte(tag);
+        Span<byte> len = stackalloc byte[2];
+        byte[] nb = Encoding.UTF8.GetBytes(name);
+        byte[] vb = Encoding.UTF8.GetBytes(value);
+        BinaryPrimitives.WriteUInt16BigEndian(len, (ushort)nb.Length); s.Write(len); s.Write(nb);
+        BinaryPrimitives.WriteUInt16BigEndian(len, (ushort)vb.Length); s.Write(len); s.Write(vb);
+    }
+
+    private static void WriteBoolAttr(Stream s, string name, bool val)
+    {
+        s.WriteByte(0x22);
+        Span<byte> len = stackalloc byte[2];
+        byte[] nb = Encoding.UTF8.GetBytes(name);
+        BinaryPrimitives.WriteUInt16BigEndian(len, (ushort)nb.Length); s.Write(len); s.Write(nb);
+        BinaryPrimitives.WriteUInt16BigEndian(len, 1); s.Write(len);
+        s.WriteByte(val ? (byte)1 : (byte)0);
+    }
+
+    private static void WriteIntAttr(Stream s, byte tag, string name, int val)
+    {
+        s.WriteByte(tag);
+        Span<byte> len = stackalloc byte[2];
+        byte[] nb = Encoding.UTF8.GetBytes(name);
+        BinaryPrimitives.WriteUInt16BigEndian(len, (ushort)nb.Length); s.Write(len); s.Write(nb);
+        BinaryPrimitives.WriteUInt16BigEndian(len, 4); s.Write(len);
+        Span<byte> vb = stackalloc byte[4];
+        BinaryPrimitives.WriteInt32BigEndian(vb, val);
+        s.Write(vb);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _cts?.Cancel();
+        _listener.Stop();
+        _listener.Close();
+        if (_loopTask != null) await _loopTask.ConfigureAwait(false);
+    }
+}
