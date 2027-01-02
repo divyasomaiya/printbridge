@@ -130,11 +130,7 @@ public sealed class IppServer : IAsyncDisposable
         ushort opId = BinaryPrimitives.ReadUInt16BigEndian(req.AsSpan(2, 2));
         int reqId = BinaryPrimitives.ReadInt32BigEndian(req.AsSpan(4, 4));
 
-        int dataOffset = Array.IndexOf(req, (byte)0x03, 8);
-        if (dataOffset < 0) dataOffset = req.Length;
-        else dataOffset += 1;
-
-        var attrs = ParseIppAttributes(req, 8, dataOffset - 1);
+        var (attrs, dataOffset) = ParseIppAttributesAndDataOffset(req, 8);
         LogIpp($"IPP_OP op=0x{opId:X4} reqId={reqId} jobId={attrs.JobId?.ToString() ?? "-"} fmt={attrs.DocumentFormat ?? "-"} copies={attrs.Copies}");
 
         return opId switch
