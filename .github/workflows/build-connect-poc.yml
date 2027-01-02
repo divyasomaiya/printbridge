@@ -369,6 +369,55 @@ jobs:
             console.log('ALL_D1_R2_ASSERTIONS_OK job=' + r.id + ' bytes=' + stat.size);
           " | tee -a "$LOG"
 
+          EXPECTED_SHA256=$(grep -oE 'sha256=[0-9a-f]{64}' "$LOG" | tail -n1 | cut -d= -f2)
+          echo "=== Milestone 2: Gateway Round Trip ===" | tee -a "$LOG"
+          curl -sf -X POST http://127.0.0.1:8787/api/agent/heartbeat \
+            -H "Content-Type: application/json" \
+            -H "X-Agent-Key: ci-local-gw-key" \
+            -d '{"agentId":"ci-mock-gw","supportedPrinters":["mock-printer-test"],"printerStatuses":{"mock-printer-test":"online"}}' | tee -a "$LOG"
+
+          CLAIM_JSON=$(curl -sf -X POST http://127.0.0.1:8787/api/agent/claim \
+            -H "Content-Type: application/json" \
+            -H "X-Agent-Key: ci-local-gw-key" \
+            -d '{"agentId":"ci-mock-gw","supportedPrinters":["mock-printer-test"]}')
+          echo "$CLAIM_JSON" | tee -a "$LOG"
+
+          LEASE_TOKEN=$(echo "$CLAIM_JSON" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); if(!d.job||d.job.id!=='$EXPECTED_JOB_ID') process.exit(1); console.log(d.leaseToken||'');")
+          if [ -z "$LEASE_TOKEN" ]; then echo "CLAIM_MISSING_LEASE_TOKEN"; exit 1; fi
+
+          curl -sf -H "X-Agent-Key: ci-local-gw-key" \
+            "http://127.0.0.1:8787/api/agent/jobs/${EXPECTED_JOB_ID}/download?leaseToken=${LEASE_TOKEN}" \
+            -o /tmp/gateway-retrieved.pdf
+
+          DOWNLOADED_SHA256=$(sha256sum /tmp/gateway-retrieved.pdf | awk '{print $1}')
+          echo "ORIGINAL_SHA256=$EXPECTED_SHA256" | tee -a "$LOG"
+          echo "DOWNLOADED_SHA256=$DOWNLOADED_SHA256" | tee -a "$LOG"
+          if [ "$EXPECTED_SHA256" != "$DOWNLOADED_SHA256" ]; then
+            echo "SHA256_MISMATCH!" | tee -a "$LOG"
+            exit 1
+          fi
+
+          curl -sf -X POST http://127.0.0.1:8787/api/agent/status \
+            -H "Content-Type: application/json" \
+            -H "X-Agent-Key: ci-local-gw-key" \
+            -d "{\"jobId\":\"$EXPECTED_JOB_ID\",\"agentId\":\"ci-mock-gw\",\"leaseToken\":\"$LEASE_TOKEN\",\"status\":\"spooling\"}" | tee -a "$LOG"
+
+          curl -sf -X POST http://127.0.0.1:8787/api/agent/status \
+            -H "Content-Type: application/json" \
+            -H "X-Agent-Key: ci-local-gw-key" \
+            -d "{\"jobId\":\"$EXPECTED_JOB_ID\",\"agentId\":\"ci-mock-gw\",\"leaseToken\":\"$LEASE_TOKEN\",\"status\":\"completed\",\"statusMessage\":\"Simulated mock spooler acceptance\"}" | tee -a "$LOG"
+
+          (
+            cd apps/api
+            npx wrangler d1 execute DB --local --config wrangler.staging.toml --persist-to "$PERSIST" --json \
+              --command "SELECT id, status FROM print_jobs WHERE id = '$EXPECTED_JOB_ID';" > /tmp/d1-final-job.json
+          )
+          node -e "
+            const r = JSON.parse(require('fs').readFileSync('/tmp/d1-final-job.json','utf8'))[0].results[0];
+            if (r.status !== 'completed') throw new Error('Expected completed, got ' + r.status);
+            console.log('MILESTONE_2_GATEWAY_ROUND_TRIP_OK job=' + r.id + ' status=' + r.status);
+          " | tee -a "$LOG"
+
           kill "$(cat /tmp/wrangler.pid)" 2>/dev/null || true
 
       - name: Upload Real Worker Integration Log
