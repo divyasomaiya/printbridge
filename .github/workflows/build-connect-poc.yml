@@ -418,6 +418,11 @@ jobs:
             console.log('MILESTONE_2_GATEWAY_ROUND_TRIP_OK job=' + r.id + ' status=' + r.status);
           " | tee -a "$LOG"
 
+          echo "=== Deliverable A: Device Auth & Atomic Idempotency ===" | tee -a "$LOG"
+          PRINTBRIDGE_TEST_WORKER_URL=http://127.0.0.1:8787 \
+          PRINTBRIDGE_TEST_ADMIN_PASSWORD=ci-local-admin-pw \
+            node scripts/test-device-and-idempotency.mjs | tee -a "$LOG"
+
           kill "$(cat /tmp/wrangler.pid)" 2>/dev/null || true
 
       - name: Upload Real Worker Integration Log
