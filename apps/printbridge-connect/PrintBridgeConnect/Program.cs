@@ -46,18 +46,19 @@ public static class Program
         }
         string portUrl = $"http://127.0.0.1:{IppServer.DefaultPort}/ipp/dtc-office/";
         string ps = $@"
-$ErrorActionPreference = 'Stop'
-$driver = Get-PrinterDriver -Name 'Microsoft IPP Class Driver' -ErrorAction SilentlyContinue
-if (-not $driver) {{
-  Add-PrinterDriver -Name 'Microsoft IPP Class Driver' -ErrorAction Stop
+$ErrorActionPreference = 'Continue'
+$p = Get-Printer -Name '{PrinterName}' -ErrorAction SilentlyContinue
+if (-not $p) {{
+  Start-Process -FilePath 'rundll32.exe' -ArgumentList 'printui.dll,PrintUIEntry','/if','/b','{PrinterName}','/r','{portUrl}','/m','Microsoft IPP Class Driver','/q' -Wait -NoNewWindow
 }}
-if (-not (Get-PrinterPort -Name '{portUrl}' -ErrorAction SilentlyContinue)) {{
-  Add-PrinterPort -Name '{portUrl}' -ErrorAction Stop
+$p2 = Get-Printer -Name '{PrinterName}' -ErrorAction SilentlyContinue
+if ($p2) {{
+  $p2 | Format-List Name,DriverName,PortName,PrinterStatus
+  exit 0
+}} else {{
+  Write-Error 'printui.dll PrintUIEntry did not register {PrinterName} (Internet Printing Client / Spooler may be unavailable).'
+  exit 1
 }}
-if (-not (Get-Printer -Name '{PrinterName}' -ErrorAction SilentlyContinue)) {{
-  Add-Printer -Name '{PrinterName}' -DriverName 'Microsoft IPP Class Driver' -PortName '{portUrl}' -ErrorAction Stop
-}}
-Get-Printer -Name '{PrinterName}' | Format-List Name,DriverName,PortName,PrinterStatus
 ";
         return RunPowerShell(ps);
     }

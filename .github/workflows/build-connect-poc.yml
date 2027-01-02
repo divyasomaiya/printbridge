@@ -36,6 +36,7 @@ jobs:
             Get-PrinterDriver | Where-Object { $_.Name -like "*IPP*" } | Format-List Name,Manufacturer | Out-String | Add-Content $diagLog
 
             "=== Register Printer Attempt ===" | Add-Content $diagLog
+            $ErrorActionPreference = 'Continue'
             $regOut = & apps/printbridge-connect/dist/PrintBridgeConnect.exe --register-printer 2>&1 | Out-String
             $regOut | Add-Content $diagLog
             Write-Host $regOut
