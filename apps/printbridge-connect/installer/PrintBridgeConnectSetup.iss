@@ -28,7 +28,8 @@ Name: "{group}\Uninstall PrintBridge Connect"; Filename: "{uninstallexe}"
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PrintBridgeConnect"; ValueData: """{app}\PrintBridgeConnect.exe"""; Flags: uninsdeletevalue
 
 [Run]
-Filename: "{app}\PrintBridgeConnect.exe"; Parameters: "--register-printer"; Flags: runhidden waituntilterminated; StatusMsg: "Starting PrintBridge Connect and registering Office Printer..."
+Filename: "{app}\PrintBridgeConnect.exe"; Flags: runhidden nowait; StatusMsg: "Starting PrintBridge Connect listener..."
+Filename: "{app}\PrintBridgeConnect.exe"; Parameters: "--register-printer"; Flags: runhidden waituntilterminated; StatusMsg: "Registering PrintBridge by DTC - Office Printer..."
 
 [UninstallRun]
 Filename: "taskkill.exe"; Parameters: "/F /IM PrintBridgeConnect.exe"; Flags: runhidden waituntilterminated; RunOnceId: "KillConnect"
