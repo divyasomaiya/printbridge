@@ -89,7 +89,7 @@ public sealed class CloudApiJobSubmitter : ICloudJobSubmitter
                 pageRange = "all",
                 duplex = "simplex",
                 orientation = "portrait",
-                paperSize = "A4",
+                paperSize = "a4",
                 colorMode = "grayscale"
             },
             idempotencyKey

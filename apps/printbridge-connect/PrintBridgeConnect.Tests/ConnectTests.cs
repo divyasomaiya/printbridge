@@ -270,4 +270,30 @@ public class ConnectTests
         await ctx.Response.OutputStream.WriteAsync(b);
         ctx.Response.Close();
     }
+
+    [Fact]
+    public async Task RealWorker_SubmitAndVerifyJob_WhenUrlConfigured()
+    {
+        string? workerUrl = Environment.GetEnvironmentVariable("PRINTBRIDGE_TEST_WORKER_URL");
+        if (string.IsNullOrWhiteSpace(workerUrl))
+        {
+            return; // Skipped when no local Wrangler Worker is running
+        }
+
+        var http = new HttpClient();
+        var submitter = new CloudApiJobSubmitter(
+            http,
+            workerUrl,
+            deviceToken: "",
+            employeeName: "Connect RealWorker Test",
+            pendingQueue: null,
+            printerId: "mock-printer-test");
+
+        byte[] pdf = Encoding.ASCII.GetBytes("%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+        string jobId = await submitter.SubmitJobAsync("RealWorkerProof", 2, pdf);
+
+        Assert.False(string.IsNullOrWhiteSpace(jobId));
+        Assert.DoesNotContain("pending_offline:", jobId);
+        Console.WriteLine($"[REAL_WORKER_OK] Confirmed server job.id={jobId}");
+    }
 }
