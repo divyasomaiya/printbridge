@@ -53,7 +53,28 @@ public static class Program
         {
             return 0;
         }
-        await Task.Delay(Timeout.Infinite);
+
+        using var cts = new CancellationTokenSource();
+        if (submitter is CloudApiJobSubmitter cloudSubmitter)
+        {
+            _ = Task.Run(async () =>
+            {
+                int backoffSeconds = 10;
+                while (!cts.Token.IsCancellationRequested)
+                {
+                    try
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(backoffSeconds), cts.Token);
+                        int flushed = await cloudSubmitter.FlushPendingAsync(cts.Token);
+                        backoffSeconds = flushed > 0 ? 10 : Math.Min(60, backoffSeconds + 10);
+                    }
+                    catch (OperationCanceledException) { break; }
+                    catch { backoffSeconds = Math.Min(60, backoffSeconds + 10); }
+                }
+            }, cts.Token);
+        }
+
+        await Task.Delay(Timeout.Infinite, cts.Token);
         return 0;
     }
 

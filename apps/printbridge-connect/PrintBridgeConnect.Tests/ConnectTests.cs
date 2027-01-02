@@ -179,12 +179,11 @@ public class ConnectTests
                             await WriteJson(ctx, "{\"error\":\"device_revoked_or_unauthorized\"}");
                             return;
                         }
-                        using var ms = new MemoryStream();
-                        await ctx.Request.InputStream.CopyToAsync(ms);
-                        byte[] body = ms.ToArray();
-                        string text = Encoding.ASCII.GetString(body);
-                        int pdfIdx = text.IndexOf("%PDF-", StringComparison.Ordinal);
-                        byte[] pdfBytes = pdfIdx >= 0 ? body[pdfIdx..] : body;
+                        using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
+                        string body = await reader.ReadToEndAsync();
+                        using var jdoc = System.Text.Json.JsonDocument.Parse(body);
+                        string b64 = jdoc.RootElement.GetProperty("fileBase64").GetString() ?? "";
+                        byte[] pdfBytes = Convert.FromBase64String(b64);
                         string jobId = $"job_{jobs.Count + 1}";
                         jobs[jobId] = ("pending", pdfBytes, "idem");
                         ctx.Response.StatusCode = 201;

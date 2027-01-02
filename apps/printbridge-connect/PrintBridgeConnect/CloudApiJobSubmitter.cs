@@ -74,15 +74,18 @@ public sealed class CloudApiJobSubmitter : ICloudJobSubmitter
 
     private async Task<string> SendToCloudAsync(string jobName, int copies, byte[] pdfBytes, string idempotencyKey, CancellationToken ct)
     {
-        using var form = new MultipartFormDataContent();
-        var fileContent = new ByteArrayContent(pdfBytes);
-        fileContent.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
-        form.Add(fileContent, "file", $"{jobName}.pdf");
-        form.Add(new StringContent(_employeeName), "guestName");
-        form.Add(new StringContent(Math.Max(1, copies).ToString()), "copies");
-        form.Add(new StringContent(idempotencyKey), "idempotencyKey");
-
-        using var req = new HttpRequestMessage(HttpMethod.Post, $"{_serverUrl}/api/jobs") { Content = form };
+        var payload = new
+        {
+            fileBase64 = Convert.ToBase64String(pdfBytes),
+            fileName = $"{jobName}.pdf",
+            mimeType = "application/pdf",
+            guestName = _employeeName,
+            copies = Math.Max(1, copies),
+            idempotencyKey
+        };
+        string json = JsonSerializer.Serialize(payload);
+        using var content = new StringContent(json, Encoding.UTF8, "application/json");
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"{_serverUrl}/api/jobs") { Content = content };
         if (!string.IsNullOrWhiteSpace(_deviceToken))
         {
             req.Headers.Add("X-Device-Token", _deviceToken);
