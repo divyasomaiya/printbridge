@@ -19,21 +19,34 @@ public static class Program
             return UnregisterWindowsPrinter();
         }
 
-        string? captureDir = null;
-        int capIdx = Array.IndexOf(args, "--capture-dir");
-        if (capIdx >= 0 && capIdx + 1 < args.Length)
+        string? captureDir = GetArg(args, "--capture-dir");
+        string? ippLogPath = GetArg(args, "--ipp-log");
+        string? cloudUrl = GetArg(args, "--cloud-url");
+        string? deviceToken = GetArg(args, "--device-token");
+        string? employeeName = GetArg(args, "--employee");
+        string? queueDir = GetArg(args, "--queue-dir");
+
+        ICloudJobSubmitter submitter;
+        if (!string.IsNullOrWhiteSpace(cloudUrl))
         {
-            captureDir = args[capIdx + 1];
+            string qPath = queueDir ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PrintBridgeConnect", "pending-queue");
+            submitter = new CloudApiJobSubmitter(new HttpClient(), cloudUrl, deviceToken ?? "", employeeName ?? "Employee", new LocalPendingQueue(qPath));
+        }
+        else
+        {
+            var enrolled = EnrollmentStore.Load();
+            if (enrolled != null && string.IsNullOrWhiteSpace(captureDir))
+            {
+                string qPath = queueDir ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PrintBridgeConnect", "pending-queue");
+                submitter = new CloudApiJobSubmitter(new HttpClient(), enrolled.ServerUrl, enrolled.DeviceToken, enrolled.EmployeeName, new LocalPendingQueue(qPath));
+            }
+            else
+            {
+                submitter = new MockCloudJobSubmitter(captureDir);
+            }
         }
 
-        string? ippLogPath = null;
-        int logIdx = Array.IndexOf(args, "--ipp-log");
-        if (logIdx >= 0 && logIdx + 1 < args.Length)
-        {
-            ippLogPath = args[logIdx + 1];
-        }
-
-        await using var server = new IppServer(new MockCloudJobSubmitter(captureDir), IppServer.DefaultPort, ippLogPath);
+        await using var server = new IppServer(submitter, IppServer.DefaultPort, ippLogPath);
         server.Start();
         Console.WriteLine($"Listening on {server.EndpointUrl}");
         if (args.Contains("--smoke"))
@@ -78,7 +91,12 @@ if (-not $p) {{
   try {{
     Add-Printer -Name '{PrinterName}' -IppURL '{ippUrl}' -ErrorAction Stop
   }} catch {{
-    Write-Error ""Add-Printer -IppURL failed: $($_.Exception.Message)""
+    Write-Warning ""Add-Printer -IppURL failed ($($_.Exception.Message)); trying Windows 10 PrintUIEntry fallback...""
+    $proc = Start-Process -FilePath 'rundll32.exe' -ArgumentList 'printui.dll,PrintUIEntry','/if','/b','{PrinterName}','/r','{ippUrl}','/m','Microsoft IPP Class Driver','/q' -PassThru -NoNewWindow
+    if (-not $proc.WaitForExit(30000)) {{
+      try {{ $proc.Kill() }} catch {{}}
+      Write-Warning 'PrintUIEntry fallback timed out after 30s.'
+    }}
   }}
 }}
 $p2 = Get-Printer -Name '{PrinterName}' -ErrorAction SilentlyContinue
@@ -86,11 +104,17 @@ if ($p2) {{
   $p2 | Format-List Name,DriverName,PortName,PrinterStatus
   exit 0
 }} else {{
-  Write-Error 'Printer {PrinterName} was not registered via Add-Printer -IppURL.'
+  Write-Error 'Printer {PrinterName} was not registered via Add-Printer -IppURL or PrintUIEntry fallback.'
   exit 1
 }}
 ";
         return RunPowerShell(ps);
+    }
+
+    private static string? GetArg(string[] args, string flag)
+    {
+        int idx = Array.IndexOf(args, flag);
+        return idx >= 0 && idx + 1 < args.Length ? args[idx + 1] : null;
     }
 
     private static int UnregisterWindowsPrinter()

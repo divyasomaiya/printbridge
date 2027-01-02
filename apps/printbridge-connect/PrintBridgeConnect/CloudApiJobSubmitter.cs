@@ -90,6 +90,10 @@ public sealed class CloudApiJobSubmitter : ICloudJobSubmitter
 
         using var resp = await _http.SendAsync(req, ct);
         string body = await resp.Content.ReadAsStringAsync(ct);
+        if (resp.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+        {
+            throw new UnauthorizedAccessException($"Device unauthorized or revoked ({(int)resp.StatusCode}): {body}");
+        }
         if (!resp.IsSuccessStatusCode)
         {
             throw new HttpRequestException($"Cloud API returned {(int)resp.StatusCode}: {body}");

@@ -137,4 +137,138 @@ public class ConnectTests
             if (File.Exists(tmpFile)) File.Delete(tmpFile);
         }
     }
+
+    [Fact]
+    public async Task CloudEmulator_EndToEnd_SubmitPollAck_And_OfflineRecovery()
+    {
+        using var emulator = new System.Net.HttpListener();
+        int port;
+        using (var l = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0))
+        {
+            l.Start();
+            port = ((System.Net.IPEndPoint)l.LocalEndpoint).Port;
+        }
+        string baseUrl = $"http://127.0.0.1:{port}/";
+        emulator.Prefixes.Add(baseUrl);
+        emulator.Start();
+
+        var jobs = new System.Collections.Concurrent.ConcurrentDictionary<string, (string Status, byte[] Pdf, string Idem)>();
+        bool revoked = false;
+        bool simulateOffline = false;
+
+        var emuTask = Task.Run(async () =>
+        {
+            while (emulator.IsListening)
+            {
+                System.Net.HttpListenerContext ctx;
+                try { ctx = await emulator.GetContextAsync(); } catch { break; }
+                _ = Task.Run(async () =>
+                {
+                    if (simulateOffline)
+                    {
+                        ctx.Response.StatusCode = 503;
+                        ctx.Response.Close();
+                        return;
+                    }
+                    string path = ctx.Request.Url?.AbsolutePath ?? "";
+                    if (path == "/api/jobs" && ctx.Request.HttpMethod == "POST")
+                    {
+                        if (revoked || ctx.Request.Headers["X-Device-Token"] != "tok_valid")
+                        {
+                            ctx.Response.StatusCode = 401;
+                            await WriteJson(ctx, "{\"error\":\"device_revoked_or_unauthorized\"}");
+                            return;
+                        }
+                        using var ms = new MemoryStream();
+                        await ctx.Request.InputStream.CopyToAsync(ms);
+                        byte[] body = ms.ToArray();
+                        string text = Encoding.ASCII.GetString(body);
+                        int pdfIdx = text.IndexOf("%PDF-", StringComparison.Ordinal);
+                        byte[] pdfBytes = pdfIdx >= 0 ? body[pdfIdx..] : body;
+                        string jobId = $"job_{jobs.Count + 1}";
+                        jobs[jobId] = ("pending", pdfBytes, "idem");
+                        ctx.Response.StatusCode = 201;
+                        await WriteJson(ctx, $"{{\"jobId\":\"{jobId}\",\"status\":\"pending\"}}");
+                    }
+                    else if (path == "/api/gateway/poll" && ctx.Request.HttpMethod == "POST")
+                    {
+                        var pending = jobs.FirstOrDefault(kv => kv.Value.Status == "pending");
+                        if (string.IsNullOrEmpty(pending.Key))
+                        {
+                            ctx.Response.StatusCode = 200;
+                            await WriteJson(ctx, "{\"job\":null}");
+                        }
+                        else
+                        {
+                            jobs[pending.Key] = pending.Value with { Status = "spooling" };
+                            ctx.Response.StatusCode = 200;
+                            await WriteJson(ctx, $"{{\"job\":{{\"id\":\"{pending.Key}\",\"bytes\":{pending.Value.Pdf.Length}}}}}");
+                        }
+                    }
+                    else if (path == "/api/gateway/ack" && ctx.Request.HttpMethod == "POST")
+                    {
+                        foreach (var k in jobs.Keys)
+                        {
+                            if (jobs[k].Status == "spooling") jobs[k] = jobs[k] with { Status = "completed" };
+                        }
+                        ctx.Response.StatusCode = 200;
+                        await WriteJson(ctx, "{\"ok\":true}");
+                    }
+                });
+            }
+        });
+
+        string qDir = Path.Combine(Path.GetTempPath(), $"pb_emu_q_{Guid.NewGuid():N}");
+        try
+        {
+            var http = new HttpClient();
+            var queue = new LocalPendingQueue(qDir);
+            var submitter = new CloudApiJobSubmitter(http, baseUrl, "tok_valid", "Divya", queue);
+            await using var ipp = new IppServer(submitter, port: 0);
+            byte[] pdf = Encoding.ASCII.GetBytes("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n");
+
+            // 1. Online IPP -> Cloud Emulator
+            byte[] resp = await ipp.ProcessIppRequest(BuildIppRequest(0x0002, 1, pdf));
+            Assert.Equal(0x0000, BinaryPrimitives.ReadUInt16BigEndian(resp.AsSpan(2, 2)));
+            Assert.Single(jobs);
+
+            // 2. Mock PC4 Gateway Poll + Ack
+            var pollResp = await http.PostAsync($"{baseUrl}api/gateway/poll", null);
+            string pollJson = await pollResp.Content.ReadAsStringAsync();
+            Assert.Contains("job_1", pollJson);
+            var ackResp = await http.PostAsync($"{baseUrl}api/gateway/ack", null);
+            ackResp.EnsureSuccessStatusCode();
+            Assert.Equal("completed", jobs["job_1"].Status);
+
+            // 3. Offline -> LocalPendingQueue -> Reconnect Flush
+            simulateOffline = true;
+            string offlineId = await submitter.SubmitJobAsync("OfflineJob", 1, pdf);
+            Assert.StartsWith("pending_offline:", offlineId);
+            Assert.Single(queue.ListPending());
+
+            simulateOffline = false;
+            int flushed = await submitter.FlushPendingAsync();
+            Assert.Equal(1, flushed);
+            Assert.Empty(queue.ListPending());
+            Assert.Equal(2, jobs.Count);
+
+            // 4. Device Revocation -> 401 UnauthorizedAccessException
+            revoked = true;
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => submitter.SubmitJobAsync("RevokedJob", 1, pdf));
+        }
+        finally
+        {
+            emulator.Stop();
+            if (Directory.Exists(qDir)) Directory.Delete(qDir, true);
+        }
+    }
+
+    private static async Task WriteJson(System.Net.HttpListenerContext ctx, string json)
+    {
+        ctx.Response.ContentType = "application/json";
+        byte[] b = Encoding.UTF8.GetBytes(json);
+        ctx.Response.ContentLength64 = b.Length;
+        await ctx.Response.OutputStream.WriteAsync(b);
+        ctx.Response.Close();
+    }
 }

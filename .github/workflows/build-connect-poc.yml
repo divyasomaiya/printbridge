@@ -124,22 +124,42 @@ jobs:
               $regSuccess = $true
               "REGISTERED_OK: $($p.Name) | Driver=$($p.DriverName) | Port=$($p.PortName)" | Add-Content $diagLog
 
-              "=== Synthetic PrintDocument Submission ===" | Add-Content $diagLog
+              "=== Synthetic PrintDocument Submissions (5 Samples) ===" | Add-Content $diagLog
               Add-Type -AssemblyName System.Drawing
-              $doc = New-Object System.Drawing.Printing.PrintDocument
-              $doc.PrinterSettings.PrinterName = "PrintBridge by DTC - Office Printer"
-              $doc.DocumentName = "PrintBridge-NP21-Synthetic.pdf"
-              $doc.add_PrintPage({
-                param($sender, $e)
-                $font = New-Object System.Drawing.Font("Arial", 14)
-                $e.Graphics.DrawString("PrintBridge by DTC - NP-2.1 Synthetic Test", $font, [System.Drawing.Brushes]::Black, 100, 100)
-                $e.HasMorePages = $false
-              })
-              $doc.Print()
-              Start-Sleep -Seconds 3
+              $samples = @(
+                @{ Name = "01_business_letter_portrait_a4"; Landscape = $false; Pages = 1; Copies = 1; Text = "PrintBridge by DTC - Business Letter (Portrait A4)" },
+                @{ Name = "02_multipage_invoice_2pages"; Landscape = $false; Pages = 2; Copies = 1; Text = "PrintBridge by DTC - Tax Invoice #INV-2027-001" },
+                @{ Name = "03_excel_table_landscape_a4"; Landscape = $true; Pages = 1; Copies = 1; Text = "Item | Qty | Rate | Total`nPaper A4 | 10 | 250 | 2500" },
+                @{ Name = "04_hindi_gujarati_unicode"; Landscape = $false; Pages = 1; Copies = 1; Text = "Hindi: नमस्ते भारत | Gujarati: નમસ્તે ભારત | English: PrintBridge" },
+                @{ Name = "05_graphics_and_box_alignment"; Landscape = $false; Pages = 1; Copies = 2; Text = "Alignment & Box Fidelity Test (2 Copies)" }
+              )
+              foreach ($s in $samples) {
+                $doc = New-Object System.Drawing.Printing.PrintDocument
+                $doc.PrinterSettings.PrinterName = "PrintBridge by DTC - Office Printer"
+                $doc.PrinterSettings.Copies = [int16]$s.Copies
+                $doc.DefaultPageSettings.Landscape = [bool]$s.Landscape
+                $doc.DocumentName = "$($s.Name).pdf"
+                $pageIdx = 0
+                $totalPages = [int]$s.Pages
+                $txt = [string]$s.Text
+                $doc.add_PrintPage({
+                  param($sender, $e)
+                  $pageIdx++
+                  $font = New-Object System.Drawing.Font("Arial", 14)
+                  $e.Graphics.DrawRectangle([System.Drawing.Pens]::Black, 50, 50, $e.MarginBounds.Width, $e.MarginBounds.Height)
+                  $e.Graphics.DrawString("$txt (Page $pageIdx of $totalPages)", $font, [System.Drawing.Brushes]::Black, 80, 100)
+                  $e.HasMorePages = ($pageIdx -lt $totalPages)
+                }.GetNewClosure())
+                $doc.Print()
+                Start-Sleep -Seconds 1
+              }
+              Start-Sleep -Seconds 2
               $captured = Get-ChildItem -Path $capDir -File -ErrorAction SilentlyContinue
               "CAPTURED_FILES_COUNT: $($captured.Count)" | Add-Content $diagLog
               $captured | ForEach-Object { "CAPTURED: $($_.Name) ($($_.Length) bytes)" | Add-Content $diagLog }
+              if ($captured.Count -gt 0) {
+                Compress-Archive -Path "$capDir\*" -DestinationPath "apps/printbridge-connect/Synthetic-Print-Output-Samples.zip" -Force
+              }
 
               Remove-Printer -Name "PrintBridge by DTC - Office Printer" -ErrorAction SilentlyContinue
             } else {
@@ -160,6 +180,13 @@ jobs:
             apps/printbridge-connect/connect-ci-diagnostics.txt
             apps/printbridge-connect/ipp-requests.log
             ${{ runner.temp }}/connect-capture/*.bin
+
+      - name: Upload Synthetic-Print-Output-Samples.zip
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Synthetic-Print-Output-Samples
+          path: apps/printbridge-connect/Synthetic-Print-Output-Samples.zip
 
   installer-acceptance:
     name: Mandatory Installer Acceptance (Clean Install, Print, Restart, Uninstall)
