@@ -12,16 +12,27 @@ public interface ICloudJobSubmitter
 
 public class MockCloudJobSubmitter : ICloudJobSubmitter
 {
+    private readonly string? _captureDir;
+    public MockCloudJobSubmitter(string? captureDir = null) => _captureDir = captureDir;
+
     public List<(string JobName, int Copies, byte[] Bytes)> SubmittedJobs { get; } = new();
     public Task<string> SubmitJobAsync(string jobName, int copies, byte[] documentBytes, CancellationToken ct = default)
     {
         SubmittedJobs.Add((jobName, copies, documentBytes));
+        if (!string.IsNullOrEmpty(_captureDir))
+        {
+            Directory.CreateDirectory(_captureDir);
+            string outPath = Path.Combine(_captureDir, $"captured_{SubmittedJobs.Count}_{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}.bin");
+            File.WriteAllBytes(outPath, documentBytes);
+            Console.WriteLine($"[IPP_CAPTURE] Saved {documentBytes.Length} bytes to {outPath}");
+        }
         return Task.FromResult($"cloud_job_{SubmittedJobs.Count}");
     }
 }
 
 public sealed class IppServer : IAsyncDisposable
 {
+    public const int DefaultPort = 16310;
     private readonly HttpListener _listener = new();
     private readonly ICloudJobSubmitter _submitter;
     private readonly Dictionary<int, (string Name, string CloudId, string State)> _jobs = new();
@@ -32,7 +43,7 @@ public sealed class IppServer : IAsyncDisposable
     public int Port { get; }
     public string EndpointUrl => $"http://127.0.0.1:{Port}/ipp/dtc-office/";
 
-    public IppServer(ICloudJobSubmitter submitter, int port = 0)
+    public IppServer(ICloudJobSubmitter submitter, int port = DefaultPort)
     {
         _submitter = submitter;
         Port = port == 0 ? GetFreePort() : port;

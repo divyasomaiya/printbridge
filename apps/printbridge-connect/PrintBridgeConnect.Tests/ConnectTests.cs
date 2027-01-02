@@ -26,7 +26,7 @@ public class ConnectTests
     public async Task IppServer_ReturnsCapabilitiesAndSubmitsSyntheticPdfToMockCloud()
     {
         var mockCloud = new MockCloudJobSubmitter();
-        await using var server = new IppServer(mockCloud);
+        await using var server = new IppServer(mockCloud, port: 0);
         server.Start();
 
         using var http = new HttpClient();

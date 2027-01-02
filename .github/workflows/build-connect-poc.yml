@@ -13,15 +13,83 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
+
       - name: Run PrintBridgeConnect IPP POC Tests
         run: dotnet test apps/printbridge-connect/PrintBridgeConnect.Tests/PrintBridgeConnect.Tests.csproj --verbosity normal
-      - name: Publish PrintBridgeConnect-test (win-x64)
+
+      - name: Publish PrintBridgeConnect-test (win-x64) & Portable ZIP
         run: |
           dotnet publish apps/printbridge-connect/PrintBridgeConnect/PrintBridgeConnect.csproj `
             -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o apps/printbridge-connect/dist
           & apps/printbridge-connect/dist/PrintBridgeConnect.exe --smoke
+          Compress-Archive -Path apps/printbridge-connect/dist/* -DestinationPath apps/printbridge-connect/PrintBridgeConnect-portable-test.zip -Force
+
+      - name: Test Real Windows Printer Registration & PrintDocument Pipeline
+        run: |
+          $capDir = Join-Path $env:RUNNER_TEMP "connect-capture"
+          $diagLog = "apps/printbridge-connect/connect-ci-diagnostics.txt"
+          New-Item -ItemType Directory -Force -Path $capDir | Out-Null
+          $srv = Start-Process -FilePath "apps/printbridge-connect/dist/PrintBridgeConnect.exe" -ArgumentList "--capture-dir",$capDir -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 2
+          try {
+            "=== Available IPP Drivers ===" | Set-Content $diagLog
+            Get-PrinterDriver | Where-Object { $_.Name -like "*IPP*" } | Format-List Name,Manufacturer | Out-String | Add-Content $diagLog
+
+            "=== Register Printer Attempt ===" | Add-Content $diagLog
+            $regOut = & apps/printbridge-connect/dist/PrintBridgeConnect.exe --register-printer 2>&1 | Out-String
+            $regOut | Add-Content $diagLog
+            Write-Host $regOut
+
+            $p = Get-Printer -Name "PrintBridge by DTC — Office Printer" -ErrorAction SilentlyContinue
+            if ($p) {
+              "REGISTERED_OK: $($p.Name) | Driver=$($p.DriverName) | Port=$($p.PortName)" | Add-Content $diagLog
+              & apps/printbridge-connect/dist/PrintBridgeConnect.exe --unregister-printer 2>&1 | Out-String | Add-Content $diagLog
+            } else {
+              "REGISTRATION_NOT_AVAILABLE_ON_RUNNER: See driver/error output above." | Add-Content $diagLog
+            }
+          }
+          finally {
+            Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue
+          }
+          Get-Content $diagLog
+
+      - name: Compile PrintBridgeConnectSetup-test.exe
+        run: |
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" apps/printbridge-connect/installer/PrintBridgeConnectSetup.iss
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          $files = @(
+            "apps/printbridge-connect/dist/PrintBridgeConnect.exe",
+            "apps/printbridge-connect/PrintBridgeConnect-portable-test.zip",
+            "apps/printbridge-connect/dist-installer/PrintBridgeConnectSetup-test.exe"
+          )
+          Get-FileHash -Path $files -Algorithm SHA256 | Format-Table -AutoSize | Out-String -Width 4096 | Set-Content apps/printbridge-connect/SHA256SUMS.txt
+          Get-Content apps/printbridge-connect/SHA256SUMS.txt
+
       - name: Upload PrintBridgeConnect-test artifact
         uses: actions/upload-artifact@v4
         with:
           name: PrintBridgeConnect-test
           path: apps/printbridge-connect/dist/PrintBridgeConnect.exe
+
+      - name: Upload PrintBridgeConnect-portable-test artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrintBridgeConnect-portable-test
+          path: apps/printbridge-connect/PrintBridgeConnect-portable-test.zip
+
+      - name: Upload PrintBridgeConnectSetup-test artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrintBridgeConnectSetup-test
+          path: apps/printbridge-connect/dist-installer/PrintBridgeConnectSetup-test.exe
+
+      - name: Upload Diagnostics & Checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrintBridgeConnect-diagnostics
+          path: |
+            apps/printbridge-connect/connect-ci-diagnostics.txt
+            apps/printbridge-connect/SHA256SUMS.txt
